@@ -906,7 +906,7 @@ static int contract_aa_block_pair_rows_coalesced(
         if (a1 <= a0) return GAS_SUCCESS;
         if (bs->sb != bd->sb) return GAS_ERR_INVALID;
 
-        /* Fail before writing output if the immutable topology is malformed. */
+        /* Check matching table dimensions before writing output. */
         uint32_t vi = 0u;
         uint32_t vj = 0u;
         uint32_t npair = 0u;
