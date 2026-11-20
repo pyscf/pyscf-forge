@@ -756,6 +756,7 @@ static int reserve_ops(gas_contract_ws_t *ws, size_t n)
         return GAS_SUCCESS;
 }
 
+#ifdef _OPENMP
 static int reserve_aa_rows(gas_contract_ws_t *ws, size_t n)
 {
         if (n <= ws->aa_row_cap) {
@@ -775,27 +776,23 @@ static int reserve_aa_rows(gas_contract_ws_t *ws, size_t n)
 }
 
 /* Reserve destination-row scratch before contraction can write output. */
-static int prepare_aa_coalesce_ws(const gas_space_t *gas,
-                                  gas_contract_ws_t *ws)
+static int prepare_aa_coalesce_ws(gas_contract_ws_t *ws, uint32_t nrow,
+                                  uint32_t ntile)
 {
-        size_t max_rows = 0u;
-        for (uint32_t sid = 0u; sid < gas->nsector; sid++) {
-                size_t nrow = gas->sector_nstr[sid];
-                if (nrow > max_rows) max_rows = nrow;
-        }
-        if (contract_grow_capacity(ws->op_map_cap, max_rows) >
+        if (contract_grow_capacity(ws->op_map_cap, nrow) >
                     SIZE_MAX / sizeof(*ws->op_map) ||
-            contract_grow_capacity(ws->arena_cap, max_rows) >
+            contract_grow_capacity(ws->arena_cap, nrow) >
                     SIZE_MAX / sizeof(*ws->arena)) {
                 return GAS_ERR_MEMORY;
         }
-        if (reserve_op_map(ws, max_rows) != GAS_SUCCESS ||
-            reserve_arena(ws, max_rows) != GAS_SUCCESS ||
-            reserve_aa_rows(ws, max_rows) != GAS_SUCCESS) {
+        if (reserve_op_map(ws, nrow) != GAS_SUCCESS ||
+            reserve_arena(ws, nrow) != GAS_SUCCESS ||
+            reserve_aa_rows(ws, ntile) != GAS_SUCCESS) {
                 return GAS_ERR_MEMORY;
         }
         return GAS_SUCCESS;
 }
+#endif
 
 #ifdef _OPENMP
 static gas_tid_t find_table_in_row(gas_sid_t dst,
@@ -1015,16 +1012,12 @@ static int contract_aa_block_pair_rows_coalesced(
         if (a0 > na1) a0 = na1;
         if (a1 > na1) a1 = na1;
         if (a1 <= a0) return GAS_SUCCESS;
-        if (bs->sb != bd->sb || ws == 0 || ws->op_map == 0 ||
-            ws->arena == 0 || ws->aa_row == 0 ||
-            ws->op_map_cap < na1 || ws->arena_cap < na1 ||
-            ws->aa_row_cap < na1) {
-                return GAS_ERR_MEMORY;
-        }
+        if (bs->sb != bd->sb) return GAS_ERR_INVALID;
 
         /* Fail before writing output if the immutable topology is malformed. */
         uint32_t vi = 0u;
         uint32_t vj = 0u;
+        uint32_t npair = 0u;
         while (vi < tr.n && vj < rr.n) {
                 if (middle_fwd[vi] < middle_rev[vj]) {
                         vi++;
@@ -1037,9 +1030,14 @@ static int contract_aa_block_pair_rows_coalesced(
                             t2->nsrc != gas->sector_nstr[middle_fwd[vi]]) {
                                 return GAS_ERR_INVALID;
                         }
+                        if (t1->nlink != 0u && t2->nlink != 0u) npair++;
                         vi++;
                         vj++;
                 }
+        }
+        if (npair == 0u) return GAS_SUCCESS;
+        if (ws == 0 || prepare_aa_coalesce_ws(ws, na1, a1 - a0) != GAS_SUCCESS) {
+                return GAS_ERR_MEMORY;
         }
 
         for (uint32_t i = 0u; i < na1; i++) ws->op_map[i] = -1;
@@ -2412,7 +2410,7 @@ static void zero_alpha_range(const gas_space_t *gas, double *ci1,
         }
 }
 
-static void contract_aa_alpha_range(const gas_space_t *gas,
+static int contract_aa_alpha_range(const gas_space_t *gas,
                                     const double *restrict eri,
                                     const double *restrict ci0,
                                     double *restrict ci1,
@@ -2441,12 +2439,11 @@ static void contract_aa_alpha_range(const gas_space_t *gas,
                 const gas_bid_t *source_block = gas->D.by_beta_bid + srow.off;
 
                 for (uint32_t q = 0; q < srow.n; q++) {
-                        if (ws != 0 && contract_aa_block_pair_rows_coalesced(
-                                            gas, eri, ci0, ci1, nnorb,
-                                            source_block[q], bdst,
-                                            a0, a1, ws) == GAS_SUCCESS) {
-                                continue;
-                        }
+                        int status = contract_aa_block_pair_rows_coalesced(
+                                gas, eri, ci0, ci1, nnorb, source_block[q], bdst,
+                                a0, a1, ws);
+                        if (status == GAS_SUCCESS) continue;
+                        if (status != GAS_ERR_MEMORY) return status;
                         gas_row_t tr = gas->T.row[alpha_src[q]];
                         const gas_sid_t *middle_fwd = gas->T.dst + tr.off;
                         uint32_t i = 0;
@@ -2458,23 +2455,17 @@ static void contract_aa_alpha_range(const gas_space_t *gas,
                                 } else if (middle_fwd[i] > middle_rev[j]) {
                                         j++;
                                 } else {
-                                        if (ws == 0 ||
-                                            contract_aa_path_rows_accum(
-                                                    gas, eri, ci0, ci1, nnorb,
-                                                    source_block[q], bdst,
-                                                    tr.off + i, second_tid[j],
-                                                    a0, a1, ws) != GAS_SUCCESS) {
-                                                contract_aa_path_rows(
-                                                        gas, eri, ci0, ci1, nnorb,
-                                                        source_block[q], bdst,
-                                                        tr.off + i, second_tid[j], a0, a1);
-                                        }
+                                        contract_aa_path_rows(
+                                                gas, eri, ci0, ci1, nnorb,
+                                                source_block[q], bdst,
+                                                tr.off + i, second_tid[j], a0, a1);
                                         i++;
                                         j++;
                                 }
                         }
                 }
         }
+        return GAS_SUCCESS;
 }
 
 static void contract_bb_alpha_range(const gas_space_t *gas,
@@ -2629,7 +2620,7 @@ static void contract_abba_alpha_range(const gas_space_t *gas,
         }
 }
 
-static void contract_2e_alpha_range(const gas_space_t *gas,
+static int contract_2e_alpha_range(const gas_space_t *gas,
                                     const double *restrict eri,
                                     const double *restrict gos,
                                     const double *restrict ci0,
@@ -2639,12 +2630,14 @@ static void contract_2e_alpha_range(const gas_space_t *gas,
                                     uint32_t a0, uint32_t a1,
                                     gas_contract_ws_t *ws)
 {
-        contract_aa_alpha_range(gas, eri, ci0, ci1, nnorb,
-                                adst, q0, q1, a0, a1, ws);
+        int status = contract_aa_alpha_range(gas, eri, ci0, ci1, nnorb,
+                                              adst, q0, q1, a0, a1, ws);
+        if (status != GAS_SUCCESS) return status;
         contract_bb_alpha_range(gas, eri, ci0, ci1, nnorb,
                                 adst, q0, q1, a0, a1, ws);
         contract_abba_alpha_range(gas, eri, gos, ci0, ci1, nnorb,
                                   adst, q0, q1, a0, a1, ws);
+        return GAS_SUCCESS;
 }
 
 #endif
@@ -2680,13 +2673,6 @@ static int contract_plan_resize_workspaces(gas_contract_plan_t *plan,
         plan->workspace = p;
         for (uint32_t i = plan->nworkspace; i < need; i++) {
                 contract_ws_init(plan->workspace + i);
-                if (prepare_aa_coalesce_ws(plan->gas,
-                                           plan->workspace + i) != GAS_SUCCESS) {
-                        for (uint32_t j = plan->nworkspace; j <= i; j++) {
-                                contract_ws_free(plan->workspace + j);
-                        }
-                        return GAS_ERR_MEMORY;
-                }
         }
         plan->nworkspace = need;
         return GAS_SUCCESS;
@@ -2714,14 +2700,15 @@ static int contract_plan_rebuild_tasks(gas_contract_plan_t *plan)
         return GAS_SUCCESS;
 }
 
-static void contract_gas_2e_parallel_plan(gas_contract_plan_t *plan,
+static int contract_gas_2e_parallel_plan(gas_contract_plan_t *plan,
                                           const double *ci0, double *ci1,
                                           uint32_t nnorb)
 {
         const gas_space_t *gas = plan->gas;
         const double *abba_eri = plan->gos;
+        int status = GAS_SUCCESS;
 
-#pragma omp parallel
+#pragma omp parallel reduction(min:status)
         {
                 uint32_t tid = (uint32_t)omp_get_thread_num();
                 gas_contract_ws_t *ws = plan->workspace + tid;
@@ -2734,11 +2721,13 @@ static void contract_gas_2e_parallel_plan(gas_contract_plan_t *plan,
                         uint32_t a0 = plan->task[tt].a0;
                         uint32_t a1 = plan->task[tt].a1;
                         zero_alpha_range(gas, ci1, adst, q0, q1, a0, a1);
-                        contract_2e_alpha_range(gas, plan->eri, abba_eri,
-                                                ci0, ci1, nnorb, adst,
-                                                q0, q1, a0, a1, ws);
+                        int rc = contract_2e_alpha_range(
+                                gas, plan->eri, abba_eri, ci0, ci1, nnorb, adst,
+                                q0, q1, a0, a1, ws);
+                        if (rc < status) status = rc;
                 }
         }
+        return status;
 }
 #endif
 
@@ -2794,8 +2783,7 @@ int fci_contract_gas_plan_execute(gas_contract_plan_t *plan,
                 return GAS_ERR_MEMORY;
         }
         if (omp_get_max_threads() > 1 && plan->ntask > 1u) {
-                contract_gas_2e_parallel_plan(plan, ci0, ci1, nnorb);
-                return GAS_SUCCESS;
+                return contract_gas_2e_parallel_plan(plan, ci0, ci1, nnorb);
         }
 #endif
         if (contract_plan_resize_workspaces(plan, 1u) != GAS_SUCCESS) {
