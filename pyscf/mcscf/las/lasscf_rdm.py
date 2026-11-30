@@ -21,6 +21,7 @@ import numpy as np
 from scipy import linalg, sparse
 from scipy.sparse import linalg as sparse_linalg
 from pyscf.mcscf.las import lasscf, _DFLASCI, addons, lasci
+from pyscf.mcscf.las import chkfile as las_chkfile
 from pyscf.mcscf.las.lasscf import MicroIterInstabilityException
 from pyscf.csf_fci import csf_solver
 from pyscf import lib, gto, scf, ao2mo
@@ -229,13 +230,8 @@ def kernel (las, mo_coeff=None, casdm1frs=None, casdm2fr=None, conv_tol_grad=1e-
         if ((norm_gorb < conv_tol_grad) or (norm_gorb < norm_gx/10)) and rdmjk_conv:
             converged = True
             break
-        # Loading the checkpoint below puts the density matrices on the CI vector attributes
-        # lassqd_code may depend on the current behavior of the below `dump_chk` call, or of
-        # `load_chk`, in some non-obvious way.
-        # TODO: `load_chk` from this ought to populate las.casdm1frs and las.casdm2fr. Not a
-        # big deal if it also puts nonsense on `las.ci`, but we should be able to restart
-        # calculations in the standard way (see below TODO about class method kernel defaults).
-        las.dump_chk (mo_coeff=mo_coeff, ci=[casdm1frs, casdm2fr])
+        # las.casdm1frs and las.casdm2fr are only updated after the kernel returns
+        las.dump_chk (mo_coeff=mo_coeff, casdm1frs=casdm1frs, casdm2fr=casdm2fr)
         # Take this part out of the true initialization b/c
         # if I'm already converged I don't want to waste the cycles
         H_op._init_eri_()
@@ -502,6 +498,10 @@ def _combine_init_guess_ci (las, ci0i, ci0g, norb, nelec, nroots):
         if ci0in.size != norb ** (2*n): return ci0g
     return ci0i
 
+# Fragment RDMs in the chkfile, indexed by fragment: {key: nesting depth}, as in
+# chkfile.KEYS_RAGGED_LASSCF
+KEYS_RAGGED_LASSCF_RDM = {'casdm1frs': 1, 'casdm2fr': 1}
+
 class LASSCFNoSymm (lasscf.LASSCFNoSymm):
 
     max_cycle_micro = getattr(__config__, 'mcscf_las_lasscf_rdm_LASSCF_max_cycle_micro', 3)
@@ -570,13 +570,22 @@ class LASSCFNoSymm (lasscf.LASSCFNoSymm):
         self.weights = self.fciboxes[0].weights
 
         # TODO: casdm1frs and casdm2fr ought to default to self.casdm1frs and
-        # self.casdm2fr before the init_guess functions. See also the dump_chk TODO
+        # self.casdm2fr (e.g., from load_chk) before the init_guess functions
         self.converged, self.e_tot, self.e_states, self.mo_energy, self.mo_coeff, \
             self.e_cas, self.casdm1frs, self.casdm2fr, h2eff_sub, veff = \
                 kernel(self, mo_coeff, casdm1frs=casdm1frs, casdm2fr=casdm2fr,
                     verbose=verbose, conv_tol_grad=conv_tol_grad)
 
+        self.dump_chk ()
         return self.e_tot, self.e_cas, self.ci, self.mo_coeff, self.mo_energy
+
+    # The fragment RDMs take the place of the CI vectors in the chkfile
+    def dump_chk (self, *args, keys_ragged=KEYS_RAGGED_LASSCF_RDM, **kwargs):
+        return las_chkfile.dump_las (self, *args, keys_ragged=keys_ragged, **kwargs)
+
+    def load_chk_(self, *args, keys_ragged=KEYS_RAGGED_LASSCF_RDM, **kwargs):
+        return las_chkfile.load_las_(self, *args, keys_ragged=keys_ragged, **kwargs)
+    load_chk = load_chk_
 
     # The RDMs of one LAS state, for LAS-PDFT, from the stored fragment RDMs instead of CI vectors
     def state_make_casdm1s (self, ci=None, state=0, casdm1frs=None, **kwargs):

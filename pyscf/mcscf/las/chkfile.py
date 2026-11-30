@@ -19,11 +19,15 @@ from pyscf.lib.chkfile import load_mol, save_mol
 KEYS_CONFIG_LASSCF = ['ncas', 'nelecas', 'ncore', 'ncas_sub', 'nelecas_sub']
 KEYS_SACONSTR_LASSCF = ['weights', 'charges', 'spins', 'smults', 'wfnsyms']
 KEYS_RESULTS_LASSCF = ['e_states', 'states_converged', 'e_tot', 'mo_coeff']
+# Ragged data, saved as nested groups with keys '0', '1', ...: {key: nesting depth}. The CI vectors
+# are indexed by fragment, then by root.
+KEYS_RAGGED_LASSCF = {'ci': 2}
 
 def load_las_(mc, chkfile=None, method_key='las',
               keys_config=KEYS_CONFIG_LASSCF,
               keys_saconstr=KEYS_SACONSTR_LASSCF,
-              keys_results=KEYS_RESULTS_LASSCF):
+              keys_results=KEYS_RESULTS_LASSCF,
+              keys_ragged=KEYS_RAGGED_LASSCF):
     if chkfile is None: chkfile = mc.chkfile
     if chkfile is None: raise RuntimeError ('chkfile not specified')
     data = load (chkfile, method_key)
@@ -33,7 +37,9 @@ def load_las_(mc, chkfile=None, method_key='las',
                       keys_config=keys_config,
                       keys_saconstr=keys_saconstr,
                       keys_results=keys_results)
-    mc = _load_las_ci_(mc, data)
+    for key, depth in keys_ragged.items ():
+        if key in data:
+            setattr (mc, key, _load_ragged (data[key], depth))
     return mc
 
 def _load_las_1_(mc, data,
@@ -77,33 +83,32 @@ def _load_las_1_(mc, data,
         mc.mo_coeff = tag_array (mc.mo_coeff, orbsym=data['mo_coeff_orbsym'])
     return mc
 
-def _load_las_ci_(mc, data):
-    # special handling for ragged CI vector
-    ci = data['ci']
-    mc.ci = []
-    for i in range (mc.nfrags):
-        mc.ci.append ([])
-        cii = ci[str(i)]
-        for j in range (mc.nroots):
-            mc.ci[-1].append (cii[str(j)])
-    return mc
+def _load_ragged (data, depth):
+    '''Nested lists, `depth` deep, from the nested dicts that _dump_ragged_ writes'''
+    if depth == 0: return data
+    return [_load_ragged (data[str(i)], depth-1) for i in range (len (data))]
 
 def dump_las (mc, chkfile=None, method_key='las', mo_coeff=None, ci=None,
               overwrite_mol=True, keys_config=KEYS_CONFIG_LASSCF,
               keys_saconstr=KEYS_SACONSTR_LASSCF,
               keys_results=KEYS_RESULTS_LASSCF,
+              keys_ragged=KEYS_RAGGED_LASSCF,
               **kwargs):
     if chkfile is None: chkfile = mc.chkfile
     if not chkfile: return mc
     if mo_coeff is None: mo_coeff = mc.mo_coeff
     kwargs['mo_coeff'] = mo_coeff
     if ci is None: ci = mc.ci
+    kwargs['ci'] = ci
 
     data = _dump_las_get_data (mc, keys_config, keys_saconstr, keys_results, **kwargs)
     with h5py.File (chkfile, 'a') as fh5:
         chkdata = _dump_las_get_chkdata (mc, fh5, overwrite_mol, method_key)
         _dump_las_1_(mc, chkdata, data, mo_coeff)
-        _dump_las_ci_(mc, chkdata, ci)
+        for key, depth in keys_ragged.items ():
+            val = kwargs.get (key, getattr (mc, key, None))
+            # e.g., no CI vectors before the first kernel
+            if val is not None: _dump_ragged_(chkdata, key, val, depth)
     return mc
 
 def _dump_las_get_data (mc, keys_config, keys_saconstr, keys_results, **kwargs):
@@ -139,12 +144,15 @@ def _dump_las_1_(mc, chkdata, data, mo_coeff):
     if getattr (mo_coeff, 'orbsym', None) is not None:
         chkdata['mo_coeff_orbsym'] = mo_coeff.orbsym
 
-def _dump_las_ci_(mc, chkdata, ci):
-    # special handling for ragged CI vector
-    for i, cii in enumerate (ci):
-        chkdata_ci_i = chkdata.create_group ('ci/'+str(i))
-        for j, ciij in enumerate (cii):
-            chkdata_ci_i[str(j)] = ciij
+def _dump_ragged_(group, key, val, depth):
+    '''Save val, nested lists `depth` deep whose elements may differ in shape, as nested groups
+    with keys '0', '1', ...'''
+    if depth == 0:
+        group[key] = val
+        return
+    subgroup = group.create_group (key)
+    for i, v in enumerate (val):
+        _dump_ragged_(subgroup, str(i), v, depth-1)
 
 if __name__=='__main__':
     from pyscf import gto, scf, mcscf

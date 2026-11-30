@@ -90,6 +90,43 @@ class KnownValues(unittest.TestCase):
         for i in range (2):
             self.assertAlmostEqual (lib.fp (las_kern['ci'][i]), lib.fp (las1.ci[i][0]), 9)
 
+class Ragged (unittest.TestCase):
+
+    def test_dump_before_kernel (self):
+        # Before a kernel there are no CI vectors to save, and the chkfile has none to load
+        las0 = LASSCF (mf, (2,2), (2,2))
+        with tempfile.NamedTemporaryFile() as chkfile:
+            las0.dump_chk (chkfile=chkfile.name)
+            las1 = LASSCF (mf, (2,2), (2,2))
+            las1.load_chk_(chkfile=chkfile.name)
+        self.assertIsNone (las1.ci)
+
+    def test_rdm_round_trip (self):
+        # RDM-based LASSCF saves its fragment RDMs, one array per fragment, in place of CI
+        # vectors. The fragments differ in size, so the arrays can't be stacked.
+        from pyscf.mcscf.las import lasscf_rdm
+        mol = gto.M (atom='H 0 0 0; H 1.2 0 0; H 0 3 0; H 1.2 3 0; H 2.4 3 0; H 3.6 3 0',
+                     basis='sto-3g', verbose=0, output='/dev/null')
+        mf_h6 = scf.RHF (mol).run ()
+        las0 = lasscf_rdm.LASSCF (mf_h6, (2,4), (2,4))
+        mo = las0.localize_init_guess (([0,1],[2,3,4,5]), mf_h6.mo_coeff)
+        with tempfile.NamedTemporaryFile() as chkfile:
+            las0.chkfile = chkfile.name
+            las0.kernel (mo)
+            las1 = lasscf_rdm.LASSCF (mf_h6, (2,4), (2,4))
+            las1.load_chk_(chkfile=chkfile.name)
+        mol.stdout.close ()
+        self.assertIsNone (las1.ci)
+        self.assertEqual (las1.e_tot, las0.e_tot)
+        self.assertAlmostEqual (np.abs (las1.mo_coeff - las0.mo_coeff).max (), 0, 12)
+        for key in ('casdm1frs', 'casdm2fr'):
+            dm0, dm1 = getattr (las0, key), getattr (las1, key)
+            self.assertEqual (len (dm1), 2)
+            for i in range (2):
+                with self.subTest (key, frag=i):
+                    self.assertEqual (dm1[i].shape, dm0[i].shape)
+                    self.assertAlmostEqual (np.abs (dm1[i] - dm0[i]).max (), 0, 12)
+
 if __name__ == "__main__":
     print("Full Tests for LASSCF chkfile")
     unittest.main()
