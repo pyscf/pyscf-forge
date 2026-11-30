@@ -99,7 +99,7 @@ class LASSCF_HessianOperator (lasscf.LASSCF_HessianOperator):
         kappa2 = self.orbital_response (kappa1, odm1s, ocm2, veff_prime)
 
         # LEVEL SHIFT!!
-        kappa3 = self.ugg.unpack (self.level_shift * np.abs (x))
+        kappa3 = self.ugg.unpack (self.level_shift * x)
         kappa2 += kappa3
         return self.ugg.pack (kappa2/2)
 
@@ -229,6 +229,12 @@ def kernel (las, mo_coeff=None, casdm1frs=None, casdm2fr=None, conv_tol_grad=1e-
         if ((norm_gorb < conv_tol_grad) or (norm_gorb < norm_gx/10)) and rdmjk_conv:
             converged = True
             break
+        # Loading the checkpoint below puts the density matrices on the CI vector attributes
+        # lassqd_code may depend on the current behavior of the below `dump_chk` call, or of
+        # `load_chk`, in some non-obvious way.
+        # TODO: `load_chk` from this ought to populate las.casdm1frs and las.casdm2fr. Not a
+        # big deal if it also puts nonsense on `las.ci`, but we should be able to restart
+        # calculations in the standard way (see below TODO about class method kernel defaults).
         las.dump_chk (mo_coeff=mo_coeff, ci=[casdm1frs, casdm2fr])
         # Take this part out of the true initialization b/c
         # if I'm already converged I don't want to waste the cycles
@@ -563,6 +569,8 @@ class LASSCFNoSymm (lasscf.LASSCFNoSymm):
         self.nroots = self.fciboxes[0].nroots
         self.weights = self.fciboxes[0].weights
 
+        # TODO: casdm1frs and casdm2fr ought to default to self.casdm1frs and
+        # self.casdm2fr before the init_guess functions. See also the dump_chk TODO
         self.converged, self.e_tot, self.e_states, self.mo_energy, self.mo_coeff, \
             self.e_cas, self.casdm1frs, self.casdm2fr, h2eff_sub, veff = \
                 kernel(self, mo_coeff, casdm1frs=casdm1frs, casdm2fr=casdm2fr,

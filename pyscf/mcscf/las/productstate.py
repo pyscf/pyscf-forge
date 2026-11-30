@@ -64,7 +64,7 @@ class ProductStateFCISolver (StateAverageNMixFCISolver, lib.StreamObject):
             if nconv<len(self.fcisolvers): log.debug ('unconverged fragment CI solvers: {}'.format (
                 list(np.where (np.logical_not (solvers_converged))[0])))
             if ((grad_max < conv_tol_grad) and (e_sigma < conv_tol_self)
-                and all ([solvers_converged]) and it>0):
+                and all (solvers_converged) and it>0):
                 converged = True
                 break
             e, ci1 = self._1shot (it, h0eff, h1eff, h2, e, ci0, norb_f, nelec_f,

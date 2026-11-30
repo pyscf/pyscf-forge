@@ -13,6 +13,7 @@
 # limitations under the License.
 
 from pyscf.scf.rohf import get_roothaan_fock
+from pyscf.scf.addons import canonical_orth_
 from pyscf import fci
 from pyscf.fci import cistring
 from pyscf.mcscf import casci, casci_symm
@@ -212,17 +213,23 @@ def get_fock (las, mo_coeff=None, ci=None, eris=None, casdm1s=None, verbose=None
     fock = las.get_hcore () + vj - (vk/2)
     return fock
 
+def _frozen_idx (frozen, nmo):
+    '''las.frozen as an index array, or None if nothing is frozen. An int means "the lowest
+    `frozen` orbitals", as in CASSCF's mask[:frozen] (so a negative int freezes all but the top
+    |frozen| orbitals).'''
+    if frozen is None: return None
+    if lib.isinteger (frozen): frozen = np.arange (nmo)[:frozen]
+    frozen = np.asarray (frozen, dtype=int).ravel ()
+    return frozen if frozen.size else None
+
 def _unfrozen_inactive_virtual (las, nmo):
     '''Indices of the inactive and of the virtual orbitals which are not in las.frozen'''
     ncore = las.ncore
     nocc = ncore + las.ncas
     mask = np.ones (nmo, dtype=bool)
-    frozen = getattr (las, 'frozen', None)
+    frozen = _frozen_idx (getattr (las, 'frozen', None), nmo)
     if frozen is not None:
-        if isinstance (frozen, (int, np.integer)):
-            mask[:frozen] = False
-        else:
-            mask[frozen] = False
+        mask[frozen] = False
     return np.where (mask[:ncore])[0], np.where (mask[nocc:])[0] + nocc
 
 def _eig_inactive_virtual (las, fock, orbsym=None):
@@ -595,8 +602,8 @@ def _combine_init_guess_ci (las, ci0i, ci0g, norb, nelec, nroots):
         ovlp = cg.conj () @ cs.T
         cg -= ovlp @ cs
         ovlp = cg.conj () @ cg.T
-        Q, R = linalg.qr (ovlp)
-        ci0g = Q.T @ ci0g
+        x = canonical_orth_(ovlp)
+        ci0g = np.tensordot (x.T, ci0g, axes=1)
         ci0i = np.append (ci0i, ci0g, axis=0)[:nroots]
     if nroots == 1: ci0i = ci0i[0]
     return ci0i
@@ -864,7 +871,7 @@ def kernel (las, mo_coeff=None, ci0=None, lroots=None, lweights=None, verbose=0,
         for i in range (las.nfrags):
             lwi = []
             for j in range (las.nroots):
-                lwij = np.zeros (lroots[i,j])
+                lwij = np.zeros (np.asarray (lroots)[i,j])
                 lwij[0] = 1
                 lwi.append (lwij)
             lweights.append (lwi)
@@ -1084,9 +1091,11 @@ class LASCINoSymm (casci.CASCI):
         'weights', 'e_states', 'e_lexc', 'states_converged',
     }
 
-    def __init__(self, mf, ncas, nelecas, ncore=None, spin_sub=None, frozen=None, frozen_ci=None, **kwargs):
-        if isinstance(ncas,int):
-            ncas = [ncas]
+    def __init__(self, mf, ncas, nelecas, ncore=None, spin_sub=None, frozen=None, frozen_ci=None):
+        if lib.isinteger (ncas):
+            ncas = [ncas,]
+        if lib.isinteger (nelecas):
+            nelecas = [nelecas,]
         ncas_tot = sum (ncas)
         nel_tot = [0, 0]
         new_nelecas = []
@@ -1110,12 +1119,11 @@ class LASCINoSymm (casci.CASCI):
         self.frozen = frozen
         self.frozen_ci = frozen_ci
         self.fciboxes = []
-        if isinstance(spin_sub,int):
-            self.fciboxes.append(self._init_fcibox(spin_sub,self.nelecas_sub[0]))
-        else:
-            assert (len (spin_sub) == self.nfrags)
-            for smult, nel in zip (spin_sub, self.nelecas_sub):
-                self.fciboxes.append (self._init_fcibox (smult, nel))
+        if lib.isinteger (spin_sub):
+            spin_sub = [spin_sub,]
+        assert (len (spin_sub) == self.nfrags)
+        for smult, nel in zip (spin_sub, self.nelecas_sub):
+            self.fciboxes.append (self._init_fcibox (smult, nel))
         self.weights = [1.0]
         self.e_states = [0.0]
         self.e_lexc = [[np.array ([0]),],]
@@ -1126,8 +1134,24 @@ class LASCINoSymm (casci.CASCI):
     def copy (self):
         # semi-deep copy of nested lists
         mycopy = super().copy ()
-        mycopy.ci = [[xij for xij in xi] for xi in self.ci]
+        if self.ci is not None:
+            mycopy.ci = [[xij for xij in xi] for xi in self.ci]
         return mycopy
+
+    # CASCI methods that act on a single CAS fcisolver or CI vector, which LAS doesn't use
+    analyze = lib.invalid_method ('analyze')
+    cas_natorb = lib.invalid_method ('cas_natorb')
+    cas_natorb_ = lib.invalid_method ('cas_natorb_')
+    canonicalize_ = lib.invalid_method ('canonicalize_')
+    fix_spin = fix_spin_ = lib.invalid_method ('fix_spin')
+    state_specific_ = lib.invalid_method ('state_specific_')
+    state_average_mix = lib.invalid_method ('state_average_mix')
+    state_average_mix_ = lib.invalid_method ('state_average_mix_')
+    # Not yet implemented, because a meaningful workflow needs localize_init_guess at each new
+    # Hamiltonian or geometry. LASSCFNoSymm overrides nuc_grad_method and as_scanner.
+    x2c = x2c1e = sfx2c1e = lib.invalid_method ('x2c')
+    nuc_grad_method = Gradients = lib.invalid_method ('nuc_grad_method')
+    as_scanner = lib.invalid_method ('as_scanner')
 
     def _init_fcibox (self, smult, nel):
         s = csf_solver (self.mol, smult=smult)
@@ -1200,7 +1224,7 @@ class LASCINoSymm (casci.CASCI):
         casdm1s = []
         for fcibox, ci_i, ncas, nelecas in zip (self.fciboxes, ci, ncas_sub, nelecas_sub):
             if ci_i is None:
-                dm1a = dm1b = np.zeros ((ncas, ncas))
+                dm1a = dm1b = np.zeros ((self.nroots, ncas, ncas))
             else:
                 dm1a, dm1b = fcibox.states_make_rdm1s (ci_i, ncas, nelecas)
             casdm1s.append (np.stack ([dm1a, dm1b], axis=1))
@@ -1323,7 +1347,7 @@ class LASCINoSymm (casci.CASCI):
         casdm2s = []
         for fcibox, ci_i, ncas, nelecas in zip (self.fciboxes, ci, ncas_sub, nelecas_sub):
             if ci_i is None:
-                dm2aa = dm2ab, dm2bb = np.zeros ((ncas, ncas,ncas,ncas))
+                dm2aa = dm2ab = dm2bb = np.zeros ((self.nroots,ncas,ncas,ncas,ncas))
             else:
                 dm2aa, dm2ab, dm2bb = fcibox.states_make_rdm12s (ci_i, ncas, nelecas)[-1]
             casdm2s.append (np.stack ([dm2aa, dm2ab, dm2bb], axis=1))
@@ -1898,7 +1922,7 @@ class LASCINoSymm (casci.CASCI):
             # Term 7 - 29g
             d4sigma = (lib.einsum('rmn,rijkl->rijklmn',dm1r,dmaa2r)
                        +lib.einsum('rmn,rijkl->rijklmn',dm1r,dmab2r)
-                       +lib.einsum('rmn,rijkl->rijklmn',dm1r,dmab2r)
+                       +lib.einsum('rmn,rklij->rijklmn',dm1r,dmab2r)
                        +lib.einsum('rmn,rijkl->rijklmn',dm1r,dmbb2r))
             casdm3[i:j, i:j, i:j, i:j, k:l, k:l] += np.tensordot (weights, d4sigma, axes=1)
             d = casdm3[i:j, i:j, i:j, i:j, k:l, k:l]
@@ -1908,7 +1932,7 @@ class LASCINoSymm (casci.CASCI):
             # Term 8 - 29h
             d5sigma = (lib.einsum('rmn,rijkl->rijknml',dma1r,dmaa2r)
                        +lib.einsum('rmn,rijkl->rijknml',dmb1r,dmab2r)
-                       +lib.einsum('rmn,rijkl->rijknml',dma1r,dmab2r)
+                       +lib.einsum('rmn,rklij->rijknml',dma1r,dmab2r)
                        +lib.einsum('rmn,rijkl->rijknml',dmb1r,dmbb2r))
             casdm3[i:j, i:j, i:j, k:l, k:l, i:j] -= np.tensordot (weights, d5sigma, axes=1)
             _transpose_dm3_(i,j, i,j, i,j, k,l, k,l, i,j)
@@ -2522,7 +2546,7 @@ class LASCISymm (casci_symm.CASCI, LASCINoSymm):
         lib.logger.info (self, ("LASCI lazy hack note: lines below reflect the point-group "
                                 "symmetry of the whole molecule but not of the individual "
                                 "subspaces"))
-        mo_coeff = self.mo_coeff = self.label_symmetry_(mo_coeff)
+        mo_coeff = self.mo_coeff = self.label_symmetry_(mo_coeff.copy ())
         return LASCINoSymm.kernel(self, mo_coeff=mo_coeff, ci0=ci0, lroots=lroots,
             lweights=lweights, verbose=verbose, assert_no_dupes=assert_no_dupes,
             _dry_run=_dry_run)
@@ -2537,6 +2561,10 @@ class LASCISymm (casci_symm.CASCI, LASCINoSymm):
 
     def label_symmetry_(self, mo_coeff=None):
         if mo_coeff is None: mo_coeff=self.mo_coeff
+        # Apparently casci_symm.label_symmetry_ doesn't mutate the mo_coeff in-place
+        # In which case I am confused about why the function name has a trailing
+        # underscore. But better follow the leader, to avoid messing up other stuff later
+        mo_coeff = mo_coeff.copy ()
         ncore = self.ncore
         ncas_sub = self.ncas_sub
         nocc = ncore + sum (ncas_sub)
@@ -2555,14 +2583,11 @@ class LASCISymm (casci_symm.CASCI, LASCINoSymm):
         return mo_coeff
 
     @lib.with_doc(LASCINoSymm.localize_init_guess.__doc__)
-    def localize_init_guess (self, frags_atoms, mo_coeff=None, spin=None, lo_coeff=None, fock=None,
-                             mo_occ=None, freeze_cas_spaces=False, smults_f=None, nelec_f=None):
+    def localize_init_guess (self, frags_atoms, mo_coeff=None, *args, **kwargs):
         if mo_coeff is None:
             mo_coeff = self.mo_coeff
         mo_coeff = casci_symm.label_symmetry_(self, mo_coeff)
-        return LASCINoSymm.localize_init_guess (self, frags_atoms, mo_coeff=mo_coeff, spin=spin,
-            lo_coeff=lo_coeff, fock=fock, mo_occ=mo_occ, freeze_cas_spaces=freeze_cas_spaces,
-            smults_f=smults_f, nelec_f=nelec_f)
+        return LASCINoSymm.localize_init_guess (self, frags_atoms, mo_coeff, *args, **kwargs)
 
     def _svd (self, mo_lspace, mo_rspace, s=None, mo_occ=None, rngs=None, **kwargs):
         # if mo_occ is nontrivial, then I don't care about the lvecs

@@ -200,8 +200,8 @@ def get_h1e_zipped_fcisolver (fcisolver):
                     es.extend(e)
                     cs.extend(c)
             self.e_states = es
-            self.converged = np.all(getattr(sol, 'converged', True)
-                                       for sol in self.fcisolvers)
+            self.converged = all (getattr(sol, 'converged', True)
+                                  for sol in self.fcisolvers)
 
             if log.verbose >= logger.DEBUG:
                 if has_spin_square:

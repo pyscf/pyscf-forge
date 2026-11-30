@@ -38,6 +38,7 @@ Also check pyscf/mcscf/las/lasscf.py where a nuc_grad_method has been defined wi
 
 from functools import reduce
 import numpy
+from scipy import linalg
 from pyscf import gto
 from pyscf import lib
 from pyscf import ao2mo
@@ -47,6 +48,7 @@ from pyscf.grad import rhf as rhf_grad  # noqa
 from pyscf.grad.mp2 import _shell_prange
 from pyscf.mcscf.addons import StateAverageMCSCFSolver
 from pyscf.mcscf.las import _DFLASCI
+from pyscf.mcscf.las.lasci import _frozen_idx
 
 def grad_elec(las_grad, mo_coeff=None, ci=None, atmlst=None, verbose=None):
     las =las_grad.base
@@ -54,8 +56,10 @@ def grad_elec(las_grad, mo_coeff=None, ci=None, atmlst=None, verbose=None):
         raise NotImplementedError ("LASSCF nuclear gradients with density fitting")
     if mo_coeff is None: mo_coeff = las.mo_coeff
     #if ci is None: ci = mc.ci
-    #if mc.frozen is not None:
-    #    raise NotImplementedError
+    if _frozen_idx (getattr (las, 'frozen', None), mo_coeff.shape[1]) is not None:
+        raise NotImplementedError
+    if getattr (las, 'frozen_ci', None) is not None:
+        raise NotImplementedError
 
     time0 = logger.process_clock(), logger.perf_counter()
     log = logger.new_logger(las_grad, verbose)
@@ -95,6 +99,10 @@ def grad_elec(las_grad, mo_coeff=None, ci=None, atmlst=None, verbose=None):
     gfock[:,:ncore] = reduce(numpy.dot, (mo_occ.T, h1 + vhf_c + vhf_a, mo_core)) * 2
     gfock[:,ncore:ncore+ncas] = reduce(numpy.dot, (mo_occ.T, h1 + vhf_c, mo_cas, lasdm1))
     gfock[:,ncore:ncore+ncas] += numpy.einsum('uviw,vuwt->it', aapa, lasdm2)
+    norm_gorb = linalg.norm (gfock-gfock.T)
+    if norm_gorb > las.conv_tol_grad:
+        log.warn ("LASSCF orbitals may not be converged (g = %e); gradients may be wrong!",
+                  norm_gorb)
     dme0 = reduce(numpy.dot, (mo_occ, (gfock+gfock.T)*.5, mo_occ.T))
     aapa = vj = vk = vhf_c = vhf_a = h1 = gfock = None
 

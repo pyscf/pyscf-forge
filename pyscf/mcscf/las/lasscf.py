@@ -404,8 +404,9 @@ class LASSCF_UnitaryGroupGenerators (object):
     def _init_nonfrozen_orb (self, las):
         nmo, ncore, ncas_sub = self.nmo, las.ncore, las.ncas_sub
         idx = all_nonredundant_idx (nmo, ncore, ncas_sub)
-        if self.frozen is not None:
-            idx[self.frozen,:] = idx[:,self.frozen] = False
+        frozen = lasci._frozen_idx (self.frozen, nmo)
+        if frozen is not None:
+            idx[frozen,:] = idx[:,frozen] = False
         self.nfrz_orb_idx = idx
 
     def _init_orb (self, las, mo_coeff, ci):
