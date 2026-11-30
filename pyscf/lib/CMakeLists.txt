@@ -227,6 +227,7 @@ set_target_properties (clib_siso PROPERTIES
 
 add_subdirectory(csf)
 add_subdirectory(gbci)
+add_subdirectory(qcsel)
 add_subdirectory(pwscf)
 add_subdirectory(nonorthogonal)
 
