@@ -531,7 +531,10 @@ class LASSCFNoSymm (lasscf.LASSCFNoSymm):
         Kwargs:
             mo_coeff : ndarray of shape (nao,nmo)
             casdm1frs, casdm2fr : lists (length nfrags) of ndarrays
-                Guess fragment 1- and 2-RDMs, as stored in self.casdm1frs and self.casdm2fr
+                Guess fragment 1- and 2-RDMs, as stored in self.casdm1frs and self.casdm2fr.
+                If both are None, the kernel starts from self.casdm1frs and self.casdm2fr when
+                their shapes fit the current fragments and number of states, and otherwise
+                from the initial guess (get_init_guess_rdm).
             conv_tol_grad : float
             verbose : int
             ci0 : None
@@ -569,8 +572,11 @@ class LASSCFNoSymm (lasscf.LASSCFNoSymm):
         self.nroots = self.fciboxes[0].nroots
         self.weights = self.fciboxes[0].weights
 
-        # TODO: casdm1frs and casdm2fr ought to default to self.casdm1frs and
-        # self.casdm2fr (e.g., from load_chk) before the init_guess functions
+        # Restart from the stored RDMs (e.g., from a previous kernel or load_chk) if they fit the
+        # current fragments and states. Copy them, because the kernel rotates the RDMs in place.
+        if casdm1frs is None and casdm2fr is None and self._stored_rdms_fit ():
+            casdm1frs = [dm.copy () for dm in self.casdm1frs]
+            casdm2fr = [dm.copy () for dm in self.casdm2fr]
         self.converged, self.e_tot, self.e_states, self.mo_energy, self.mo_coeff, \
             self.e_cas, self.casdm1frs, self.casdm2fr, h2eff_sub, veff = \
                 kernel(self, mo_coeff, casdm1frs=casdm1frs, casdm2fr=casdm2fr,
@@ -579,12 +585,26 @@ class LASSCFNoSymm (lasscf.LASSCFNoSymm):
         self.dump_chk ()
         return self.e_tot, self.e_cas, self.ci, self.mo_coeff, self.mo_energy
 
+    def _stored_rdms_fit (self):
+        '''Whether self.casdm1frs and self.casdm2fr have the shapes that the current fragments
+        and number of states need'''
+        if self.casdm1frs is None or self.casdm2fr is None: return False
+        if len (self.casdm1frs) != self.nfrags or len (self.casdm2fr) != self.nfrags: return False
+        nroots = self.nroots
+        return all (np.shape (dm1) == (nroots, 2, n, n) and np.shape (dm2) == (nroots,) + (n,)*4
+                    for dm1, dm2, n in zip (self.casdm1frs, self.casdm2fr, self.ncas_sub))
+
     # The fragment RDMs take the place of the CI vectors in the chkfile
     def dump_chk (self, *args, keys_ragged=KEYS_RAGGED_LASSCF_RDM, **kwargs):
         return las_chkfile.dump_las (self, *args, keys_ragged=keys_ragged, **kwargs)
 
-    def load_chk_(self, *args, keys_ragged=KEYS_RAGGED_LASSCF_RDM, **kwargs):
-        return las_chkfile.load_las_(self, *args, keys_ragged=keys_ragged, **kwargs)
+    # The state-average keys are still dumped, but not loaded: load_las_ would pass them to
+    # state_average_, which replaces the RDM fragment solvers (make_fcibox) with CSF solvers.
+    # To support state-averaged RDM LASSCF, give this class a state_average_ that builds
+    # make_fcibox solvers for each state, then load with the default keys_saconstr.
+    def load_chk_(self, *args, keys_ragged=KEYS_RAGGED_LASSCF_RDM, keys_saconstr=[], **kwargs):
+        return las_chkfile.load_las_(self, *args, keys_ragged=keys_ragged,
+                                     keys_saconstr=keys_saconstr, **kwargs)
     load_chk = load_chk_
 
     # The RDMs of one LAS state, for LAS-PDFT, from the stored fragment RDMs instead of CI vectors

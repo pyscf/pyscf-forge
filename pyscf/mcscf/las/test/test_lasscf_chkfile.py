@@ -126,6 +126,13 @@ class Ragged (unittest.TestCase):
                 with self.subTest (key, frag=i):
                     self.assertEqual (dm1[i].shape, dm0[i].shape)
                     self.assertAlmostEqual (np.abs (dm1[i] - dm0[i]).max (), 0, 12)
+        with self.subTest ('restart from the loaded RDMs'):
+            # Loading must leave the RDM fragment solvers in place. From the loaded RDMs, one
+            # macrocycle with one RDM-JK cycle is already converged.
+            las1.max_cycle_macro = las1.max_cycle_rdmjk = 1
+            las1.kernel ()
+            self.assertTrue (las1.converged)
+            self.assertAlmostEqual (las1.e_tot, las0.e_tot, 9)
 
 if __name__ == "__main__":
     print("Full Tests for LASSCF chkfile")

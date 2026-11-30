@@ -52,7 +52,8 @@ def _load_las_1_(mc, data,
         if key in data:
             setattr (mc, key, data[key])
     # this needs to happen before some of the results attributes
-    if all ([key in data for key in keys_saconstr]):
+    # keys_saconstr=[] skips state_average_ entirely
+    if len (keys_saconstr) and all ([key in data for key in keys_saconstr]):
         sakwargs = {key: data[key] for key in keys_saconstr}
         try:
             mc.state_average_(**sakwargs)

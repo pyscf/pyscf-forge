@@ -128,6 +128,25 @@ class KnownValues(unittest.TestCase):
         with self.assertRaises (ValueError):
             las_test.kernel (mo_loc, ci0=[[np.ones (1)], [np.ones (1)]])
 
+    def test_kernel_restarts_from_stored_rdms (self):
+        # With no guess RDMs, the kernel starts from the RDMs of the previous kernel. A single
+        # macrocycle with a single RDM-JK cycle is then already converged; from the initial guess
+        # it is not.
+        las_test = _make_las ()[1]
+        las_test.conv_tol_grad = 1e-6
+        las_test.kernel (mo_loc)
+        self.assertTrue (las_test.converged)
+        e_ref = las_test.e_tot
+        casdm1frs_ref = [dm.copy () for dm in las_test.casdm1frs]
+        held = las_test.casdm1frs # e.g., kept by a caller between kernels
+        las_test.max_cycle_macro = las_test.max_cycle_rdmjk = 1
+        las_test.kernel ()
+        self.assertTrue (las_test.converged)
+        self.assertAlmostEqual (las_test.e_tot, e_ref, 9)
+        with self.subTest ('stored RDMs are not modified in place'):
+            for dm, ref in zip (held, casdm1frs_ref):
+                self.assertAlmostEqual (np.abs (dm - ref).max (), 0, 14)
+
 
 if __name__ == "__main__":
     print("Full Tests for LASSCF RDM module functions")
