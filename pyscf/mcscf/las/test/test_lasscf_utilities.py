@@ -228,6 +228,81 @@ class KnownValues (unittest.TestCase):
             ci = lasci._combine_init_guess_ci (None, ci0i, ci0g, norb, nelec, 1)
             self.assertAlmostEqual (np.abs (ci - ci0i.reshape (6,4)).max (), 0, 14)
 
+    def test_combine_init_guess_ci_fewer_stored_roots (self):
+        # Fewer stored CI vectors than requested roots: the stored vectors come first, unchanged,
+        # followed by vectors from the generated guess, making an orthonormal set.
+        from pyscf.fci import cistring
+        rng = np.random.default_rng (0)
+        def orthonormal_rows (n, m):
+            return np.linalg.qr (rng.standard_normal ((m, n)))[0].T
+        # The last two cases have as many roots as alpha strings
+        for norb, nelec, nroots, nroots0 in ((4,(2,2),3,1), (4,(2,2),2,1), (3,(2,1),3,1),
+                                             (3,(2,1),3,2)):
+            nda, ndb = [cistring.num_strings (norb, n) for n in nelec]
+            ndet = nda*ndb
+            ci0g = orthonormal_rows (nroots, ndet)
+            ci0i = orthonormal_rows (nroots0, ndet)
+            with self.subTest (norb=norb, nelec=nelec, nroots=nroots, nroots0=nroots0):
+                ci = lasci._combine_init_guess_ci (None, ci0i.reshape (nroots0,nda,ndb).copy (),
+                                                   ci0g.reshape (nroots,nda,ndb).copy (),
+                                                   norb, nelec, nroots)
+                ci = np.asarray (ci)
+                self.assertEqual (ci.shape, (nroots,nda,ndb))
+                ci = ci.reshape (nroots, ndet)
+                self.assertAlmostEqual (np.abs (ci[:nroots0] - ci0i).max (), 0, 12)
+                self.assertAlmostEqual (np.abs (ci @ ci.T - np.eye (nroots)).max (), 0, 12)
+                # The added vectors lie in the space spanned by the stored and generated vectors
+                basis = np.linalg.qr (np.append (ci0i, ci0g, axis=0).T)[0]
+                resid = ci - (ci @ basis) @ basis.T
+                self.assertAlmostEqual (np.abs (resid).max (), 0, 12)
+
+    def test_casci_methods_not_implemented (self):
+        # Methods inherited from CASCI that act on a single CAS fcisolver/CI vector, which LAS
+        # objects don't use. They should raise when called.
+        for cls in (LASCI, LASSCF):
+            las = cls (mf, ncas_sub, nelecas_sub)
+            mo = las.localize_init_guess (frags, mf.mo_coeff)
+            if cls is LASCI:
+                las.kernel (mo)
+            else:
+                las.lasci (mo) # LASSCF kernel doesn't converge quickly here
+            calls = {'analyze': lambda l: l.analyze (),
+                     'cas_natorb': lambda l: l.cas_natorb (),
+                     'cas_natorb_': lambda l: l.cas_natorb_ (),
+                     'canonicalize_': lambda l: l.canonicalize_ (),
+                     'fix_spin': lambda l: l.fix_spin (),
+                     'fix_spin_': lambda l: l.fix_spin_ (),
+                     'state_specific_': lambda l: l.state_specific_ (1),
+                     'state_average_mix': lambda l: l.state_average_mix ([l.fcisolver,], [1.0,]),
+                     'state_average_mix_': lambda l: l.state_average_mix_ ([l.fcisolver,],
+                                                                           [1.0,])}
+            # Also not implemented: X2C, and (for LASCI; LASSCF has its own) the scanner. A
+            # meaningful workflow for these needs localize_init_guess at each new geometry or
+            # Hamiltonian.
+            calls.update ({'x2c': lambda l: l.x2c (),
+                           'x2c1e': lambda l: l.x2c1e (),
+                           'sfx2c1e': lambda l: l.sfx2c1e ()})
+            if cls is LASCI:
+                calls['nuc_grad_method'] = lambda l: l.nuc_grad_method ().kernel ()
+                calls['as_scanner'] = lambda l: l.as_scanner ()
+            for name, fn in calls.items ():
+                with self.subTest (cls=cls.__name__, method=name):
+                    with self.assertRaises (NotImplementedError):
+                        fn (las.copy ())
+
+    def test_copy (self):
+        # Before a kernel, ci is None. After it, ci is a nested list, and the copy's outer and
+        # inner lists are new objects.
+        las = LASSCF (mf, ncas_sub, nelecas_sub)
+        las1 = las.copy ()
+        self.assertIsNone (las1.ci)
+        las.lasci (las.localize_init_guess (frags, mf.mo_coeff))
+        las1 = las.copy ()
+        self.assertIsNot (las1.ci, las.ci)
+        for ci1, ci in zip (las1.ci, las.ci):
+            self.assertIsNot (ci1, ci)
+            self.assertEqual (len (ci1), len (ci))
+
 if __name__ == "__main__":
     print("Full Tests for LAS utility methods")
     unittest.main()

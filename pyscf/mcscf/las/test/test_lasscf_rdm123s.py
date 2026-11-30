@@ -251,6 +251,41 @@ class MixedSpinH6 (unittest.TestCase):
                     self.assertAlmostEqual (np.abs (dm3s[spin] - ref3[spin]).max (), 0, 10)
         mol6.stdout.close ()
 
+class OpenShellFragments (unittest.TestCase):
+    '''Spin-summed and spin-separated 2- and 3-RDMs against FCI when some fragments contain both
+    alpha and beta electrons and have M_S != 0, such as doublets with 3 electrons in 2 orbitals.
+    The ab 2-RDM of such a fragment is not symmetric under exchange of its two electron pairs,
+    so the ab and ba blocks of the fragment's 2-RDM differ.'''
+
+    def test_rdm23_h6_sto3g_open_shell_fragments (self):
+        mol6 = gto.M (atom=generate_geom (natom=6), basis='sto-3g', charge=-1, spin=1, verbose=0,
+                      output='/dev/null')
+        mf6 = scf.ROHF (mol6).run ()
+        cases = [(((2,1),(1,1),(1,1)), (2,1,1)),
+                 (((1,1),(2,1),(1,1)), (1,2,1)),
+                 (((1,1),(1,1),(2,1)), (1,1,2)),
+                 (((2,1),(1,2),(1,0)), (2,2,2))]
+        for nelecas_sub, spin_sub in cases:
+            las = LASSCF (mf6, (2,2,2), nelecas_sub, spin_sub=spin_sub)
+            # Only consistency with the CI vectors matters, so skip orbital optimization
+            las.lasci (las.localize_init_guess (((0,1),(2,3),(4,5)), mf6.mo_coeff))
+            ci, nelec = las2cas_civec (las)
+            ci, nelec = np.array (ci), nelec[0]
+            ref1, ref2, ref3 = fci.direct_spin1.make_rdm123 (ci, 6, nelec)
+            ref2s, ref3s = fci.direct_spin1.make_rdm123s (ci, 6, nelec)[1:]
+            with self.subTest ('dm2', nelecas_sub=nelecas_sub):
+                self.assertAlmostEqual (np.abs (las.make_casdm2 () - ref2).max (), 0, 10)
+            with self.subTest ('dm3', nelecas_sub=nelecas_sub):
+                self.assertAlmostEqual (np.abs (las.make_casdm3 () - ref3).max (), 0, 10)
+            dm2s, dm3s = las.make_casdm2s (), las.make_casdm3s ()
+            with self.subTest ('dm2s', nelecas_sub=nelecas_sub):
+                for spin in range (3):
+                    self.assertAlmostEqual (np.abs (dm2s[spin] - ref2s[spin]).max (), 0, 10)
+            with self.subTest ('dm3s', nelecas_sub=nelecas_sub):
+                for spin in range (4):
+                    self.assertAlmostEqual (np.abs (dm3s[spin] - ref3s[spin]).max (), 0, 10)
+        mol6.stdout.close ()
+
 class StateAverage (unittest.TestCase):
     '''State-averaged 2- and 3-RDMs against the weighted average of the FCI RDMs of each
     rootspace's product state. The rootspaces differ in fragment spin from the reference and from

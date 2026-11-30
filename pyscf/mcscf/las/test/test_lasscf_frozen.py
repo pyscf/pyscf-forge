@@ -51,11 +51,16 @@ class KnownValues (unittest.TestCase):
             with self.subTest (canonicalization=canon):
                 self.assertTrue (las.converged)
                 self.assertAlmostEqual (las.e_tot, mc.e_tot, 8)
-                dmo = np.abs (las.mo_coeff[:,frozen] - mf.mo_coeff[:,frozen]).max ()
+                idx = np.arange (frozen) if isinstance (frozen, (int, np.integer)) else frozen
+                dmo = np.abs (las.mo_coeff[:,idx] - mf.mo_coeff[:,idx]).max ()
                 self.assertAlmostEqual (dmo, 0, 8)
 
     def test_frozen_core (self):
         self._check ([0,1,2,3])
+
+    def test_frozen_core_int (self):
+        # An int freezes that many of the lowest orbitals, as in CASSCF
+        self._check (4)
 
     def test_frozen_virtual (self):
         self._check ([20,21])

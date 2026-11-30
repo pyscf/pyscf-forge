@@ -18,6 +18,7 @@ from pyscf import gto, scf, dft, mcpdft
 from pyscf.csf_fci import csf_solver
 from pyscf.mcscf.las.lasscf import LASSCF, LASSCFNoSymm
 from pyscf.mcscf.las.lasci import LASCINoSymm
+from pyscf.mcscf.las.addons import las2cas_civec
 from pyscf.mcpdft import laspdft
 
 class KnownValues(unittest.TestCase):
@@ -126,6 +127,27 @@ class KnownValues(unittest.TestCase):
         for i in range (2):
             with self.subTest (state=i):
                 self.assertAlmostEqual (mc.e_states[i], mc_ref.e_states[i], 7)
+
+    def test_lih2_inactive_virtual (self):
+        # Two fragments with inactive (Li 1s) and virtual orbitals. Reference: MC-PDFT of the
+        # equivalent CAS CI vector, the product of the fragment CI vectors, in the same orbitals
+        mol = gto.M (atom='Li 0 0 0; H 2.6 0.1 0; Li 0.3 3.6 0.2; H 2.8 4.0 -0.2', basis='sto3g',
+                     verbose=0, output='/dev/null')
+        mf = scf.RHF (mol).run ()
+        mc = mcpdft.LASSCF (mf, 'tPBE', (2, 2), (2, 2), spin_sub=(1,1), grids_level=1)
+        mo0 = mc.localize_init_guess (([0, 1] , [2, 3]))
+        mc.conv_tol_grad = 1e-6
+        mc.kernel (mo0)
+        self.assertTrue (mc.converged)
+        self.assertEqual (mc.ncore, 2)
+        self.assertEqual (mc.mo_coeff.shape[1] - mc.ncore - mc.ncas, 6)
+        ci, nelec = las2cas_civec (mc)
+        mc_ref = mcpdft.CASCI (mf, 'tPBE', 4, (2, 2), grids_level=1)
+        self.assertEqual (mc_ref.ncore, 2)
+        e_tot, e_ot = mc_ref.energy_tot (mo_coeff=mc.mo_coeff, ci=ci[0])
+        self.assertAlmostEqual (mc.e_ot, e_ot, 8)
+        self.assertAlmostEqual (mc.e_tot, e_tot, 8)
+        mol.stdout.close ()
 
 def _h4_mf ():
     if 'h4_mf' not in _cache:
