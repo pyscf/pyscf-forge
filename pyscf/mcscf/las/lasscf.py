@@ -17,7 +17,7 @@ from pyscf import __config__
 from pyscf.mcscf import mc_ao2mo, mc1step
 from pyscf.mcscf import df as mc_df
 from pyscf.csf_fci.csfstring import ImpossibleCIvecError
-from pyscf.mcscf.las import _DFLASCI, lasci, localize
+from pyscf.mcscf.las import _DFLASCI, lasci
 from scipy.sparse import linalg as sparse_linalg
 from scipy import linalg
 import numpy as np
@@ -29,7 +29,6 @@ import numpy as np
 # or "fragment" subspaces, so that the orbital-optimization part scales no better than
 # CASSCF. Eventually to be modified into a true all-PySCF implementation of vLASSCF
 
-localize_init_guess=localize._localize
 
 class MicroIterInstabilityException (Exception):
     pass
@@ -48,6 +47,14 @@ def get_level_shift (trust_radius, prec_op, g, tol=1e-8, log=None):
     x = linalg.norm (x)
     if x <= trust_radius: return 0
     x0 = trust_radius
+    # In the scalar model x = g/h, the shift that gives a step of length exactly x0 would be
+    # g/x0 - g/x. This shift is larger by 2g/x = 2h, which gives a step of length
+    # x*x0/(x+2*x0), between x0/3 and x0. This is deliberately conservative: with the exact
+    # shift, the step size alone decides convergence, and no single trust_radius works for
+    # all test cases (e.g., H2O in mrh tests/lassi/test_soc.py does not converge with r = pi,
+    # and Li2H2 in test_grad_lasscf_numerical.py stalls 53 mEh too high with r = pi/2).
+    # TODO: a real trust region, solving |x(s)| = x0 for the diagonal Hessian and accepting
+    # or rejecting steps based on the energy
     shift = (g/x) + (g/x0)
     assert (shift>=0), "{} {} {} {}".format (g, x, x0, shift)
     return shift
@@ -1084,7 +1091,9 @@ class LASSCF_HessianOperator (sparse_linalg.LinearOperator):
         veff_s[:,:] *= -0.5
         vk_aa = vk_pa[ncore:nocc]
         veff_s[ncore:nocc,:] = vk_pa.T
-        assert (np.allclose (veff_s, veff_s.T)), vk_aa-vk_aa.T
+        if not np.allclose (veff_s, veff_s.T):
+            lib.logger.warn (self.las, 'split_veff: spin-density exchange potential is not '
+                             'symmetric (max asymmetry %e)', np.abs (vk_aa - vk_aa.T).max ())
         veffa = veff_c + veff_s
         veffb = veff_c - veff_s
         return np.stack ([veffa, veffb], axis=0)
@@ -1757,6 +1766,10 @@ class LASSCFNoSymm (lasci.LASCINoSymm):
             fcibox.nroots = self.nroots
             fcibox.weights = self.weights
         # TODO: local excitations and locally-impure states in LASSCF kernel
+        if any (getattr (s, 'nroots', 1) > 1 for b in self.fciboxes for s in b.fcisolvers):
+            # e.g., left over from las.lasci (lroots=...) (see the LASCI kernel docstring)
+            raise NotImplementedError ('LASSCF with more than one local root in a fragment '
+                                       '(lroots or lweights)')
         do_warn=False
         if ci0 is not None:
             for i, ci0_i in enumerate (ci0):

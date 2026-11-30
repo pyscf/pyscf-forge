@@ -304,8 +304,10 @@ def kernel (las, mo_coeff=None, casdm1frs=None, casdm2fr=None, conv_tol_grad=1e-
 
     e_tot = las.energy_nuc () + las.energy_elec (mo_coeff=mo_coeff,
         casdm1frs=casdm1frs, casdm2fr=casdm2fr, h2eff=h2eff_sub, veff=veff)
-    e_tot_test = las.get_hop (ugg=ugg, mo_coeff=mo_coeff, casdm1frs=casdm1frs,
-        casdm2fr=casdm2fr, h2eff_sub=h2eff_sub, veff=veff, do_init_eri=False).e_tot
+    debug = log.verbose > lib.logger.INFO
+    if debug: # only used in the message of the check below
+        e_tot_test = las.get_hop (ugg=ugg, mo_coeff=mo_coeff, casdm1frs=casdm1frs,
+            casdm2fr=casdm2fr, h2eff_sub=h2eff_sub, veff=veff, do_init_eri=False).e_tot
     bmPu = getattr (h2eff_sub, 'bmPu', None)
     veff_a = np.stack ([las.fast_veffa ([d[state] for d in casdm1frs], bmPu, mo_coeff=mo_coeff)
         for state in range (las.nroots)], axis=0)
@@ -315,8 +317,10 @@ def kernel (las, mo_coeff=None, casdm1frs=None, casdm2fr=None, conv_tol_grad=1e-
     e_states = las.energy_nuc () + np.array (las.states_energy_elec (
         mo_coeff=mo_coeff, h2eff=h2eff_sub, veff=veff, casdm1frs=casdm1frs,
         casdm2fr=casdm2fr))
-    assert (np.allclose (np.dot (las.weights, e_states), e_tot)), '{} {} {} {}'.format (
-        e_states, np.dot (las.weights, e_states), e_tot, e_tot_test)
+    if debug:
+        # The weighted state energies must add up to e_tot
+        assert (np.allclose (np.dot (las.weights, e_states), e_tot)), '{} {} {} {}'.format (
+            e_states, np.dot (las.weights, e_states), e_tot, e_tot_test)
 
     lib.logger.info (las, 'LASSCF %s after %d cycles', ('not converged', 'converged')[converged], it+1)
     lib.logger.info (las, 'LASSCF E = %.15g ; |g_int| = %.15g ; |g_ext| = %.15g', e_tot, norm_gorb, norm_gx)

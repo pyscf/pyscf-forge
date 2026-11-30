@@ -836,6 +836,11 @@ def kernel (las, mo_coeff=None, ci0=None, lroots=None, lweights=None, verbose=0,
             Weights of local roots in each fragment for each global state.
             Passing lweights is incompatible with passing lroots. Defaults
             to, i.e., np.ones (las.nfrags, las.nroots, 1).tolist ()
+            With more than one local root, the fragment solver
+            las.fciboxes[i].fcisolvers[j] is replaced by one that averages over the local
+            roots, and it is not restored afterwards. Later calls without lroots or lweights
+            still use the same local roots and weights, and LASSCF kernels raise
+            NotImplementedError. To go back to one root per fragment, make a new LAS object.
         verbose : integer
             See pyscf.lib.logger.
         assert_no_dupes : logical
@@ -1868,37 +1873,37 @@ class LASCINoSymm (casci.CASCI):
             dm2r = dma2r + dmb2r
             dm3r = dma3r + dmb3r
 
-            # Term 1- 29a
+            # Term 1
             d1sigma = lib.einsum('rij,rkl,rmn->rijklmn',dm1r,dm2r,dm3r)
             casdm3[i:j, i:j, k:l, k:l, m:n, m:n] += np.tensordot(weights, d1sigma, axes=1)
             #lib.einsum ('r,rij,rkl,rmn->ijklmn', weights, dm1r, dm2r, dm3r)
             _transpose_dm3_(i,j, i,j, k,l, k,l, m,n, m,n)
 
-            # Term 2- 29b
+            # Term 2
             d2sigma = (lib.einsum('rij,rkl,rmn->rijknml',dm1r,dma2r,dma3r)
                        +lib.einsum('rij,rkl,rmn->rijknml',dm1r,dmb2r,dmb3r))
             casdm3[i:j, i:j, k:l, m:n, m:n, k:l] -= np.tensordot(weights, d2sigma, axes=1)
             _transpose_dm3_(i,j, i,j, k,l, m,n, m,n, k,l)
 
-            # Term 3- 29c
+            # Term 3
             d3sigma = (lib.einsum('rij,rkl,rmn->rinkjml',dma1r,dma2r,dma3r)
                        +lib.einsum('rij,rkl,rmn->rinkjml',dmb1r,dmb2r,dmb3r))
             casdm3[i:j, m:n, k:l, i:j, m:n, k:l] += np.tensordot (weights, d3sigma, axes=1)
             _transpose_dm3_(i,j, m,n, k,l, i,j, m,n, k,l)
 
-            # Term 4- 29d
+            # Term 4
             d4sigma = (lib.einsum('rij,rkl,rmn->rilkjmn',dma1r,dma2r,dm3r)
                        +lib.einsum('rij,rkl,rmn->rilkjmn',dmb1r,dmb2r,dm3r))
             casdm3[i:j, k:l, k:l, i:j, m:n, m:n] -= np.tensordot(weights, d4sigma, axes=1)
             _transpose_dm3_(i,j, k,l, k,l, i,j, m,n, m,n)
 
-            # Term 5- 29e
+            # Term 5
             d5sigma = (lib.einsum('rij,rkl,rmn->rinklmj',dma1r,dm2r,dma3r)
                        +lib.einsum('rij,rkl,rmn->rinklmj',dmb1r,dm2r,dmb3r))
             casdm3[i:j, m:n, k:l, k:l, m:n, i:j] -= np.tensordot(weights, d5sigma, axes=1)
             _transpose_dm3_(i,j, m,n, k,l, k,l, m,n, i,j)
 
-            # Term 6- 29f
+            # Term 6
             d6sigma = (lib.einsum('rij,rkl,rmn->rilknmj',dma1r,dma2r,dma3r)
                        +lib.einsum('rij,rkl,rmn->rilknmj',dmb1r,dmb2r,dmb3r))
             casdm3[i:j, k:l, k:l, m:n, m:n, i:j] += np.tensordot(weights, d6sigma, axes=1)
@@ -1919,7 +1924,7 @@ class LASCINoSymm (casci.CASCI):
             dm1r = dma1r + dmb1r
             dmaa2r, dmab2r, dmbb2r = dm2rs2[:,0], dm2rs2[:,1], dm2rs2[:,2]
 
-            # Term 7 - 29g
+            # Term 7
             d4sigma = (lib.einsum('rmn,rijkl->rijklmn',dm1r,dmaa2r)
                        +lib.einsum('rmn,rijkl->rijklmn',dm1r,dmab2r)
                        +lib.einsum('rmn,rklij->rijklmn',dm1r,dmab2r)
@@ -1929,7 +1934,7 @@ class LASCINoSymm (casci.CASCI):
             casdm3[i:j, i:j, k:l, k:l, i:j, i:j] = d.transpose(0,1,4,5,2,3)
             casdm3[k:l, k:l, i:j, i:j, i:j, i:j] = d.transpose(4,5,0,1,2,3)
 
-            # Term 8 - 29h
+            # Term 8
             d5sigma = (lib.einsum('rmn,rijkl->rijknml',dma1r,dmaa2r)
                        +lib.einsum('rmn,rijkl->rijknml',dmb1r,dmab2r)
                        +lib.einsum('rmn,rklij->rijknml',dma1r,dmab2r)
@@ -1990,7 +1995,7 @@ class LASCINoSymm (casci.CASCI):
             dma2r, dmb2r = dm1rs2[:,0], dm1rs2[:,1]
             dma3r, dmb3r = dm1rs3[:,0], dm1rs3[:,1]
 
-            # Term 1- 29a
+            # Term 1
             d1sigma0 = lib.einsum('rij,rkl,rmn->rijklmn',dma1r,dma2r,dma3r)
             casdm3s[0][i:j, i:j, k:l, k:l, m:n, m:n] += np.tensordot(weights, d1sigma0, axes=1)
             _transpose_dm3_(casdm3s[0],i,j, i,j, k,l, k,l, m,n, m,n)
@@ -2027,7 +2032,7 @@ class LASCINoSymm (casci.CASCI):
             casdm3s[2][k:l, k:l, m:n, m:n, i:j, i:j] += np.tensordot(weights, d1sigma25, axes=1)
             casdm3s[2][k:l, k:l, i:j, i:j, m:n, m:n] += np.tensordot(weights, d1sigma26, axes=1)
 
-            # Term 2- 29b
+            # Term 2
             d2sigma0 = lib.einsum('rij,rkl,rmn->rijknml',dma1r,dma2r,dma3r)
             casdm3s[0][i:j, i:j, k:l, m:n, m:n, k:l] -= np.tensordot(weights, d2sigma0, axes=1)
             _transpose_dm3_(casdm3s[0], i,j, i,j, k,l, m,n, m,n, k,l)
@@ -2046,7 +2051,7 @@ class LASCINoSymm (casci.CASCI):
             casdm3s[3][i:j, i:j, k:l, m:n, m:n, k:l] -= np.tensordot(weights, d2sigma3, axes=1)
             _transpose_dm3_(casdm3s[3], i,j, i,j, k,l, m,n, m,n, k,l)
 
-            # Term 3- 29c
+            # Term 3
             d3sigma0 = lib.einsum('rij,rkl,rmn->rilkjmn',dma1r,dma2r,dma3r)
             casdm3s[0][i:j, k:l, k:l, i:j, m:n, m:n] -= np.tensordot (weights, d3sigma0, axes=1)
             _transpose_dm3_(casdm3s[0], i,j, k,l, k,l, i,j, m,n, m,n)
@@ -2065,7 +2070,7 @@ class LASCINoSymm (casci.CASCI):
             casdm3s[3][i:j, k:l, k:l, i:j, m:n, m:n] -= np.tensordot (weights, d3sigma3, axes=1)
             _transpose_dm3_(casdm3s[3], i,j, k,l, k,l, i,j, m,n, m,n)
 
-            # Term 4- 29d
+            # Term 4
             d4sigma0 = lib.einsum('rij,rkl,rmn->rilknmj',dma1r,dma2r,dma3r)
             casdm3s[0][i:j, k:l, k:l, m:n, m:n, i:j] += np.tensordot(weights, d4sigma0, axes=1)
             _transpose_dm3_(casdm3s[0], i,j, k,l, k,l, m,n, m,n, i,j)
@@ -2074,7 +2079,7 @@ class LASCINoSymm (casci.CASCI):
             casdm3s[3][i:j, k:l, k:l, m:n, m:n, i:j] += np.tensordot(weights, d4sigma3, axes=1)
             _transpose_dm3_(casdm3s[3], i,j, k,l, k,l, m,n, m,n, i,j)
 
-            # Term 5- 29e
+            # Term 5
             d5sigma0 = lib.einsum('rij,rkl,rmn->rinklmj',dma1r,dma2r,dma3r)
             casdm3s[0][i:j, m:n, k:l, k:l, m:n, i:j] -= np.tensordot(weights, d5sigma0, axes=1)
             _transpose_dm3_(casdm3s[0], i,j, m,n, k,l, k,l, m,n, i,j)
@@ -2093,7 +2098,7 @@ class LASCINoSymm (casci.CASCI):
             casdm3s[3][i:j, m:n, k:l, k:l, m:n, i:j] -= np.tensordot(weights, d5sigma3, axes=1)
             _transpose_dm3_(casdm3s[3], i,j, m,n, k,l, k,l, m,n, i,j)
 
-            # Term 6- 29f
+            # Term 6
             d6sigma0 = lib.einsum('rij,rkl,rmn->rinkjml',dma1r,dma2r,dma3r)
             casdm3s[0][i:j, m:n, k:l, i:j, m:n, k:l] += np.tensordot(weights, d6sigma0, axes=1)
             _transpose_dm3_(casdm3s[0], i,j, m,n, k,l, i,j, m,n, k,l)
@@ -2117,7 +2122,7 @@ class LASCINoSymm (casci.CASCI):
             dma1r, dmb1r = dm1rs1[:,0], dm1rs1[:,1]
             dmaa2r, dmab2r, dmbb2r = dm2rs2[:,0], dm2rs2[:,1], dm2rs2[:,2]
 
-            # Term 7 - 29g
+            # Term 7
             d4sigma0 = lib.einsum('rmn,rijkl->rijklmn',dma1r,dmaa2r)
 
             d4sigma11 = lib.einsum('rmn,rijkl->rijklmn',dmb1r,dmaa2r)
@@ -2148,7 +2153,7 @@ class LASCINoSymm (casci.CASCI):
             casdm3s[3][i:j, i:j, k:l, k:l, i:j, i:j] = d3.transpose(0,1,4,5,2,3)
             casdm3s[3][k:l, k:l, i:j, i:j, i:j, i:j] = d3.transpose(4,5,0,1,2,3)
 
-            # Term 8 - 29h
+            # Term 8
             d5sigma0 = lib.einsum('rmn,rijkl->rijknml',dma1r,dmaa2r)
 
             d5sigma14 = lib.einsum('rmn,rklij->rmlknij',dma1r,dmab2r)

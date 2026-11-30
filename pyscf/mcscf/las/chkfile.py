@@ -55,18 +55,7 @@ def _load_las_1_(mc, data,
     # keys_saconstr=[] skips state_average_ entirely
     if len (keys_saconstr) and all ([key in data for key in keys_saconstr]):
         sakwargs = {key: data[key] for key in keys_saconstr}
-        try:
-            mc.state_average_(**sakwargs)
-        except AttributeError:
-            las = mc._las.state_average (**sakwargs)
-            mc.fciboxes = las.fciboxes
-            for fcibox, norb, ne in zip (mc.fciboxes, mc.ncas_sub, mc.nelecas_sub):
-                for solver in fcibox.fcisolvers:
-                    solver.norb = norb
-                    solver.nelec = fcibox._get_nelec (solver, ne)
-                    solver.check_transformer_cache ()
-            mc.nroots=las.nroots
-            mc.weights=las.weights
+        mc.state_average_(**sakwargs)
     for key in keys_results:
         if key in data:
             setattr (mc, key, data[key])

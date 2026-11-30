@@ -12,6 +12,27 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+'''
+Multiconfiguration pair-density functional theory (MC-PDFT) on localized active space (LAS)
+wave functions: LAS-PDFT.
+
+Ref.
+    J. Chem. Theory Comput. 2021, 17, 2843 (doi:10.1021/acs.jctc.1c00067)
+
+The constructors are LASSCFPDFT and LASCIPDFT, also available as LASSCF and LASCI. This module is
+part of PySCF-Forge, but pyscf.mcpdft is part of PySCF, so pyscf.mcpdft does not import it. Import
+it explicitly:
+
+    from pyscf.mcpdft.laspdft import LASSCFPDFT
+    mc = LASSCFPDFT (mf, 'tPBE', (2, 2), (2, 2))
+
+As a side effect, importing this module also adds LASSCF, LASCI, LASSCFPDFT and LASCIPDFT to the
+pyscf.mcpdft namespace, next to mcpdft.CASSCF and mcpdft.CASCI. Names that pyscf.mcpdft already
+has are left alone. After "from pyscf.mcpdft import laspdft", one can write
+mcpdft.LASSCF (mf, 'tPBE', (2, 2), (2, 2)). Without that import, mcpdft.LASSCF does not exist.
+(Importing mrh.my_pyscf.mcpdft also imports this module.)
+'''
+
 from pyscf.mcscf.addons import StateAverageMCSCFSolver
 import numpy as np
 from pyscf.mcpdft.otfnal import transfnal, get_transfnal
