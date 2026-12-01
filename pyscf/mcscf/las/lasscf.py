@@ -1888,7 +1888,8 @@ class LASSCFSymm (lasci.LASCISymm, LASSCFNoSymm):
     dump_flags = LASSCFNoSymm.dump_flags
     _ugg = LASSCFSymm_UnitaryGroupGenerators
 
-    def kernel(self, mo_coeff=None, ci0=None, verbose=None, assert_no_dupes=False):
+    def kernel(self, mo_coeff=None, ci0=None, conv_tol_grad=None,
+            assert_no_dupes=False, verbose=None, _kern=None):
         if mo_coeff is None:
             mo_coeff = self.mo_coeff
         if ci0 is None:
@@ -1899,5 +1900,5 @@ class LASSCFSymm (lasci.LASCISymm, LASSCFNoSymm):
                                 "symmetry of the whole molecule but not of the individual "
                                 "subspaces"))
         mo_coeff = self.mo_coeff = self.label_symmetry_(mo_coeff)
-        return LASSCFNoSymm.kernel(self, mo_coeff=mo_coeff, ci0=ci0,
-            verbose=verbose, assert_no_dupes=assert_no_dupes)
+        return LASSCFNoSymm.kernel(self, mo_coeff=mo_coeff, ci0=ci0, conv_tol_grad=conv_tol_grad,
+            assert_no_dupes=assert_no_dupes, verbose=verbose, _kern=_kern)

@@ -337,6 +337,30 @@ class KnownValues (unittest.TestCase):
             self.assertAlmostEqual (las2.e_cas[0], las.e_cas[0], 6)
         mol.stdout.close ()
 
+    def test_density_fit_class (self):
+        # Like PySCF's DF CASSCF, the DF classes are made once per LAS class, not once per call
+        for cls in (LASCI, LASSCF):
+            with self.subTest (cls.__name__):
+                las0, las1 = [cls (mf, ncas_sub, nelecas_sub).density_fit () for i in range (2)]
+                self.assertIs (type (las0), type (las1))
+                self.assertIsInstance (las0, _DFLASCI)
+                las_sa = las0.state_average (**sa_kwargs)
+                self.assertIs (type (las_sa), type (las0))
+                self.assertIs (las_sa.with_df, las0.with_df)
+                las_nodf = las0.undo_df ()
+                self.assertNotIsInstance (las_nodf, _DFLASCI)
+                self.assertIs (type (las_nodf), type (cls (mf, ncas_sub, nelecas_sub)))
+                self.assertFalse (hasattr (las_nodf, 'with_df'))
+        with self.subTest ('energy'):
+            las_ref, mo = _sa_las (LASCI, mf)
+            las_ref = las_ref.density_fit (auxbasis='weigend')
+            las_ref.kernel (mo)
+            las = LASCI (mf, ncas_sub, nelecas_sub).density_fit (auxbasis='weigend')
+            las = las.state_average (**sa_kwargs)
+            las.kernel (mo)
+            self.assertTrue (las.converged)
+            self.assertAlmostEqual (las.e_tot, las_ref.e_tot, 9)
+
 if __name__ == "__main__":
     print("Full Tests for LAS utility methods")
     unittest.main()

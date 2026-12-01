@@ -66,14 +66,26 @@ def density_fit (las, auxbasis=None, with_df=None):
             with_df.stdout = las.stdout
             with_df.verbose = las.verbose
             with_df.auxbasis = auxbasis
-    class DFLASCI (las_class, _DFLASCI):
-        def __init__(self, scf, ncas_sub, nelecas_sub):
-            self.with_df = with_df
-            las_class.__init__(self, scf, ncas_sub, nelecas_sub)
-        cderi_ao2mo = las_ao2mo.cderi_ao2mo
-    new_las = DFLASCI (las._scf, las.ncas_sub, las.nelecas_sub)
-    new_las.__dict__.update (las.__dict__)
+    if isinstance (las, _DFLASCIMixin):
+        new_las = las.copy ()
+    else:
+        new_las = lib.set_class (las.copy (), (_DFLASCIMixin, las_class))
+    new_las.with_df = with_df
     return new_las
+
+class _DFLASCIMixin (_DFLASCI):
+    '''Density fitting for the LAS classes (see density_fit). Like PySCF's _DFCAS, it is mixed
+    into the LAS class with lib.set_class, so all DF objects made from one LAS class share one
+    class. It defines no __init__, so las.__class__ (mf, ncas_sub, nelecas_sub) still works.'''
+    __name_mixin__ = 'DF'
+
+    cderi_ao2mo = las_ao2mo.cderi_ao2mo
+
+    def undo_df (self):
+        '''A view of this object without density fitting'''
+        obj = lib.view (self, lib.drop_class (self.__class__, _DFLASCIMixin))
+        del obj.with_df
+        return obj
 
 def h1e_for_las (las, mo_coeff=None, ncas=None, ncore=None, nelecas=None, ci=None, ncas_sub=None,
                  nelecas_sub=None, veff=None, h2eff_sub=None, casdm1s_sub=None, casdm1frs=None,
@@ -2351,6 +2363,11 @@ class LASCINoSymm (casci.CASCI):
             self.mo_coeff = mo_coeff
         if ci0 is None: ci0 = self.ci
         if verbose is None: verbose = self.verbose
+        if not _dry_run:
+            log = lib.logger.new_logger (self, verbose)
+            if self.verbose >= lib.logger.WARN:
+                self.check_sanity ()
+            self.dump_flags (log)
         converged, e_tot, e_states, e_cas, e_lexc, ci = kernel (
             self, mo_coeff=mo_coeff, ci0=ci0, lroots=lroots, lweights=lweights,
             verbose=verbose, assert_no_dupes=assert_no_dupes, _dry_run=_dry_run)
@@ -2419,7 +2436,7 @@ class LASCINoSymm (casci.CASCI):
         l, sv, r = _svd_subspaces (s, mo_lspace, mo_rspace)
         return _shift_svals (l, sv, r, rng)
 
-    def dump_flags (self, verbose=None, _method_name='CI'):
+    def dump_flags (self, verbose=None, _method_name='LASCI'):
         log = lib.logger.new_logger (self, verbose)
         log.info ('')
         log.info ('******** %s flags ********', _method_name)
@@ -2582,7 +2599,7 @@ class LASCISymm (casci_symm.CASCI, LASCINoSymm):
         if mo_coeff is None: mo_coeff = self.mo_coeff
         mo_coeff = self.label_symmetry_(mo_coeff)
         return canonicalize (self, mo_coeff=mo_coeff, ci=ci, casdm1fs=casdm1fs,
-                             natorb_casdm1=natorb_casdm1,
+                             natorb_casdm1=natorb_casdm1, veff=veff,
                              h2eff_sub=h2eff_sub, orbsym=mo_coeff.orbsym)
 
     def label_symmetry_(self, mo_coeff=None):
