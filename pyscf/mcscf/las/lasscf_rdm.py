@@ -244,7 +244,7 @@ def kernel (las, mo_coeff=None, casdm1frs=None, casdm2fr=None, conv_tol_grad=1e-
         H_op._init_eri_()
         t1 = log.timer ('LASSCF Hessian constructor', *t1)
         microit = [0]
-        last_x = [0]
+        last_x = [None]
         first_norm_x = [None]
         def my_callback (x):
             microit[0] += 1
@@ -263,7 +263,7 @@ def kernel (las, mo_coeff=None, casdm1frs=None, casdm2fr=None, conv_tol_grad=1e-
             else:
                 log.info ('LASSCF micro %d : |x_orb| = %.15g', microit[0], norm_xorb)
             if abs(x_max)>.5: # Nonphysical step vector element
-                if last_x[0] == 0:
+                if last_x[0] is None:
                     x[np.abs (x)>.5*np.pi] = 0
                     last_x[0] = x
                 raise MicroIterInstabilityException ("|x[i]| > pi/2")
