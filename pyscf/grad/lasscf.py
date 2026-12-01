@@ -84,12 +84,10 @@ def grad_elec(las_grad, mo_coeff=None, ci=None, atmlst=None, verbose=None):
     mo_cas = mo_coeff[:,ncore:nocc]
     lasdm1 = las.make_casdm1()
     lasdm2 = las.make_casdm2()
-    #casdm1, casdm2 = mc.fcisolver.make_rdm12(ci, ncas, nelecas)
 
 # gfock = Generalized Fock, Adv. Chem. Phys., 69, 63
     dm_core = numpy.dot(mo_core, mo_core.T) * 2
     dm_cas = reduce(numpy.dot, (mo_cas, lasdm1, mo_cas.T))
-    # MRH flag: this is one of my kludges
     # It would be better to just pass the ERIS object used in orbital optimization
     # But I am too lazy at the moment
     aapa = ao2mo.kernel(mol, (mo_cas, mo_cas, mo_occ, mo_cas), compact=False)
@@ -131,9 +129,6 @@ def grad_elec(las_grad, mo_coeff=None, ci=None, atmlst=None, verbose=None):
     de = numpy.zeros((len(atmlst),3))
 
     max_memory = las_grad.max_memory - lib.current_memory()[0]
-    # MRH: this originally implied that the memory footprint would be max(p1-p0) * max(q1-q0) * nao_pair
-    # In fact, that's the size of dm2_ao AND EACH COMPONENT of the differentiated eris
-    # So the actual memory footprint is 4 times that!
     blksize = int(max_memory*.9e6/8 / (4*(aoslices[:,3]-aoslices[:,2]).max()*nao_pair))
     blksize = min(nao, max(2, blksize))
 
@@ -260,8 +255,3 @@ class Gradients(casci_grad.Gradients):
     as_scanner = as_scanner
 
     to_gpu = lib.to_gpu
-
-#Grad = Gradients
-
-#from pyscf import mcscf
-#mcscf.mc1step.CASSCF.Gradients = lib.class_as_method(Gradients)
