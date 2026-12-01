@@ -314,6 +314,36 @@ class TestGASFCISolver(unittest.TestCase):
         self.assertIsNone(plan._plan)
         self.assertIsNone(plan.gas)
 
+    def test_sparse_ab_rdms(self):
+        cases = [((13,), (1, 2), None),
+                 ((10,), (3, 3), None),
+                 ((2, 6), (3, 4), [[1, 2, 1, 3]])]
+        rng = numpy.random.default_rng(186)
+        for orbs, nelec, blocks in cases:
+            norb = sum(orbs)
+            solver = fci_gas.FCISolver(gas_orbs=orbs, gas_restr=blocks)
+            with solver.make_rdm_plan(norb, nelec) as plan:
+                bra, ket = rng.normal(size=(2, plan.ndet))
+                bra *= 1.3 / numpy.linalg.norm(bra)
+                ket *= .7 / numpy.linalg.norm(ket)
+                vectors = ((ket, ket), (bra, ket), (bra * 0, ket),
+                           (ket, bra), (ket, ket))
+                with lib.with_omp_threads(1):
+                    references = [direct_spin1.trans_rdm12s(
+                        fci_gas.gas2fci(left, plan.gas),
+                        fci_gas.gas2fci(right, plan.gas), norb, nelec)
+                        for left, right in vectors]
+                for threads in (1, 4, 1):
+                    with lib.with_omp_threads(threads):
+                        for (left, right), ref in zip(vectors, references):
+                            with self.subTest(orbs=orbs, threads=threads,
+                                              ordinary=left is right):
+                                one, two = plan.make_rdm12s(left, right)
+                                expected = ref[0] + (ref[1][0], ref[1][1], ref[1][3])
+                                for actual, target in zip(one + two, expected):
+                                    numpy.testing.assert_allclose(
+                                        actual, target, atol=1e-12, rtol=0)
+
     def test_rdm_plan_validation_and_temporary_lifetime(self):
         solver = fci_gas.FCISolver(gas_orbs=(1, 2),
                                   gas_restr=((1, 0, 0, 1),))
