@@ -303,6 +303,40 @@ class KnownValues (unittest.TestCase):
             self.assertIsNot (ci1, ci)
             self.assertEqual (len (ci1), len (ci))
 
+    def test_e_cas (self):
+        # e_cas has one element per state: e_states minus the core energy, as in the LASCI
+        # kernel. Li2H2 has inactive orbitals, so the core energy is more than energy_nuc.
+        from pyscf.mcscf.las import lasscf_rdm
+        mol = gto.M (atom='Li 0 0 0; H 2.6 0.1 0; Li 0.3 3.6 0.2; H 2.8 4.0 -0.2',
+                     basis='sto-3g', verbose=0, output='/dev/null')
+        mf_lih = scf.RHF (mol).run ()
+        def run (cls, mo, ci0=None, **kwargs):
+            las = cls (mf_lih, (2,2), (2,2), spin_sub=(1,1), **kwargs)
+            las.conv_tol_grad = 1e-7
+            if cls is lasscf_rdm.LASSCF: las.kernel (mo)
+            else: las.kernel (mo, ci0)
+            self.assertTrue (las.converged)
+            return las
+        def lasci_e_cas (las):
+            # LASCI in the final orbitals of las
+            return run (LASCI, las.mo_coeff, ci0=las.ci).e_cas
+        mo = LASSCF (mf_lih, (2,2), (2,2)).localize_init_guess (([0,1],[2,3]))
+        las = run (LASSCF, mo)
+        self.assertEqual (las.ncore, 2)
+        with self.subTest ('LASSCF'):
+            self.assertEqual (np.shape (las.e_cas), (1,))
+            self.assertAlmostEqual (las.e_cas[0], lasci_e_cas (las)[0], 7)
+        with self.subTest ('frozen_ci'):
+            # ci_cycle has a placeholder 0 for each fragment with frozen CI
+            las1 = run (LASSCF, las.mo_coeff, ci0=las.ci, frozen_ci=[1])
+            self.assertEqual (np.shape (las1.e_cas), (1,))
+            self.assertAlmostEqual (las1.e_cas[0], lasci_e_cas (las1)[0], 7)
+        with self.subTest ('RDM LASSCF'):
+            las2 = run (lasscf_rdm.LASSCF, mo)
+            self.assertEqual (np.shape (las2.e_cas), (1,))
+            self.assertAlmostEqual (las2.e_cas[0], las.e_cas[0], 6)
+        mol.stdout.close ()
+
 if __name__ == "__main__":
     print("Full Tests for LAS utility methods")
     unittest.main()

@@ -140,7 +140,10 @@ def _laspdft (las_class, mc_or_mf_or_mol, ot, ncas_sub=None, nelecas_sub=None, n
     if _get_mcpdft_child_class is None: _get_mcpdft_child_class = get_mcpdft_child_class
     if isinstance (mc_or_mf_or_mol, LASCINoSymm):
         mc0 = mc1 = mc_or_mf_or_mol
-        if frozen is not None: mc1.frozen = frozen
+        if frozen is not None:
+            if not hasattr (mc1, 'frozen'):
+                raise TypeError ('frozen applies only to LASSCF')
+            mc1.frozen = frozen
     else:
         mc0 = None
         if isinstance (mc_or_mf_or_mol, gto.Mole) and mc_or_mf_or_mol.symmetry:
@@ -170,7 +173,8 @@ _CONSTRUCTOR_DOC = '''
             Fragment active spaces, as for pyscf.mcscf.las.LASSCF; taken from mc_or_mf_or_mol if
             it is a LAS object
         ncore, spin_sub, frozen :
-            Passed to the LAS constructor (frozen is set on an existing LAS object)
+            Passed to the LAS constructor (frozen is set on an existing LAS object). frozen
+            applies only to LASSCF.
         Others are passed to the LAS-PDFT class.
     '''
 

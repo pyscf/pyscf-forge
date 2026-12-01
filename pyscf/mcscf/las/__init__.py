@@ -30,7 +30,7 @@ _ARGS_DOC = '''
 
     Kwargs:
         Passed to the class, e.g. spin_sub (spin multiplicity of each fragment), wfnsym_sub,
-        ncore, frozen
+        ncore, and for LASSCF only, frozen (orbitals) and frozen_ci (fragments)
 
     Returns:
         The class with point-group symmetry if mf_or_mol.mol.symmetry is set, and with density

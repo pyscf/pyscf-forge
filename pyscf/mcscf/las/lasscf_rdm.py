@@ -317,6 +317,7 @@ def kernel (las, mo_coeff=None, casdm1frs=None, casdm2fr=None, conv_tol_grad=1e-
     e_states = las.energy_nuc () + np.array (las.states_energy_elec (
         mo_coeff=mo_coeff, h2eff=h2eff_sub, veff=veff, casdm1frs=casdm1frs,
         casdm2fr=casdm2fr))
+    e_cas = lasci.get_e_cas (las, mo_coeff, e_states, veff_core=veff_c)
     if debug:
         # The weighted state energies must add up to e_tot
         assert (np.allclose (np.dot (las.weights, e_states), e_tot)), '{} {} {} {}'.format (

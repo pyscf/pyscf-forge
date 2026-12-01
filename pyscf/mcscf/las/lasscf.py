@@ -261,6 +261,7 @@ def kernel (las, mo_coeff=None, ci0=None, conv_tol_grad=1e-4,
     veff = lib.tag_array (veff, c=veff_c, sa=np.einsum ('rsij,r->sij', veff, las.weights))
     e_states = las.energy_nuc () + np.array (las.states_energy_elec (mo_coeff=mo_coeff, ci=ci1,
                                                                      h2eff=h2eff_sub, veff=veff))
+    e_cas = lasci.get_e_cas (las, mo_coeff, e_states, veff_core=veff_c)
     if log.verbose > lib.logger.INFO:
         e_tot_test = np.dot (las.weights, e_states)
         if abs (e_tot_test-e_tot) > 1e-8:
@@ -1714,7 +1715,13 @@ class LASSCFNoSymm (lasci.LASCINoSymm):
     ah_level_shift = getattr(__config__, 'mcscf_las_lasscf_LASSCF_ah_level_shift', 1e-8)
     trust_radius = getattr(__config__, 'mcscf_las_lasscf_LASSCF_trust_radius', np.pi)
 
-    _keys = {'max_cycle_micro', 'min_cycle_macro', 'ah_level_shift', 'trust_radius'}
+    _keys = {'max_cycle_micro', 'min_cycle_macro', 'ah_level_shift', 'trust_radius', 'frozen',
+             'frozen_ci'}
+
+    def __init__(self, mf, ncas, nelecas, ncore=None, spin_sub=None, frozen=None, frozen_ci=None):
+        lasci.LASCINoSymm.__init__(self, mf, ncas, nelecas, ncore=ncore, spin_sub=spin_sub)
+        self.frozen = frozen
+        self.frozen_ci = frozen_ci
 
     get_grad = get_grad
     get_grad_orb = get_grad_orb
@@ -1868,6 +1875,13 @@ class LASSCFNoSymm (lasci.LASCINoSymm):
     Gradients = nuc_grad_method
 
 class LASSCFSymm (lasci.LASCISymm, LASSCFNoSymm):
+
+    def __init__(self, mf, ncas, nelecas, ncore=None, spin_sub=None, wfnsym_sub=None, frozen=None,
+                 frozen_ci=None):
+        lasci.LASCISymm.__init__(self, mf, ncas, nelecas, ncore=ncore, spin_sub=spin_sub,
+                                 wfnsym_sub=wfnsym_sub)
+        self.frozen = frozen
+        self.frozen_ci = frozen_ci
 
     as_scanner = mc1step.as_scanner
     get_veff = LASSCFNoSymm.get_veff

@@ -222,6 +222,29 @@ def _frozen_idx (frozen, nmo):
     frozen = np.asarray (frozen, dtype=int).ravel ()
     return frozen if frozen.size else None
 
+def get_e_cas (las, mo_coeff, e_states, veff_core=None):
+    '''The CAS energy of each state: e_states minus the core energy (nuclear repulsion plus the
+    energy of the inactive electrons), as e_cas in CASCI and in the LASCI kernel.
+
+    Args:
+        mo_coeff : ndarray of shape (nao,nmo)
+        e_states : sequence of length nroots
+            Total energy of each state
+
+    Kwargs:
+        veff_core : ndarray of shape (nao,nao)
+            Effective potential of the inactive electrons (computed if omitted)
+
+    Returns:
+        e_cas : ndarray of shape (nroots,)
+    '''
+    mo_core = mo_coeff[:,:las.ncore]
+    dm_core = 2 * mo_core @ mo_core.conj ().T
+    if veff_core is None: veff_core = las.get_veff (dm=dm_core)
+    h = las.get_hcore () + veff_core/2
+    e_core = las.energy_nuc () + np.dot (h.ravel (), dm_core.conj ().ravel ()).real
+    return np.asarray (e_states) - e_core
+
 def _unfrozen_inactive_virtual (las, nmo):
     '''Indices of the inactive and of the virtual orbitals which are not in las.frozen'''
     ncore = las.ncore
@@ -857,7 +880,9 @@ def kernel (las, mo_coeff=None, ci0=None, lroots=None, lweights=None, verbose=0,
         e_states : list of length nroots
             List of each state energy
         e_cas : list of length nroots
-            List of the CAS space energy of each state
+            List of the CAS space energy of each state: e_states minus the core energy
+            (nuclear repulsion plus the energy of the inactive electrons), as in CASCI. The
+            LASSCF kernels store the same quantity (see get_e_cas).
         e_lexc : list (length nfrags) of list (length nroots) of ndarrays
             Excitation energies of the local roots (see lroots)
         ci : list (length nfrags) of list (length nroots) of ndarrays
@@ -1092,11 +1117,11 @@ class LASCINoSymm (casci.CASCI):
 
     _keys = {
         'init_guess_ci', 'conv_tol_grad', 'conv_tol_self', 'max_cycle_macro',
-        'ncas_sub', 'nelecas_sub', 'frozen', 'frozen_ci', 'chkfile', 'fciboxes', 'nroots',
+        'ncas_sub', 'nelecas_sub', 'chkfile', 'fciboxes', 'nroots',
         'weights', 'e_states', 'e_lexc', 'states_converged',
     }
 
-    def __init__(self, mf, ncas, nelecas, ncore=None, spin_sub=None, frozen=None, frozen_ci=None):
+    def __init__(self, mf, ncas, nelecas, ncore=None, spin_sub=None):
         if lib.isinteger (ncas):
             ncas = [ncas,]
         if lib.isinteger (nelecas):
@@ -1121,8 +1146,6 @@ class LASCINoSymm (casci.CASCI):
         self.ncas_sub = np.asarray (ncas)
         self.nelecas_sub = np.asarray (nelecas)
         assert (len (self.nelecas_sub) == self.nfrags)
-        self.frozen = frozen
-        self.frozen_ci = frozen_ci
         self.fciboxes = []
         if lib.isinteger (spin_sub):
             spin_sub = [spin_sub,]
@@ -2504,10 +2527,8 @@ class LASCINoSymm (casci.CASCI):
 
 class LASCISymm (casci_symm.CASCI, LASCINoSymm):
 
-    def __init__(self, mf, ncas, nelecas, ncore=None, spin_sub=None, wfnsym_sub=None, frozen=None,
-                 **kwargs):
-        LASCINoSymm.__init__(self, mf, ncas, nelecas, ncore=ncore, spin_sub=spin_sub,
-                             frozen=frozen, **kwargs)
+    def __init__(self, mf, ncas, nelecas, ncore=None, spin_sub=None, wfnsym_sub=None):
+        LASCINoSymm.__init__(self, mf, ncas, nelecas, ncore=ncore, spin_sub=spin_sub)
         if getattr (self.mol, 'groupname', None) in ('Dooh', 'Coov'):
             raise NotImplementedError ("LASSCF support for cylindrical point group {}".format (
                 self.mol.groupname))
