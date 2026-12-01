@@ -12,6 +12,31 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+'''
+Localized active space (LAS) methods: LASCI and LASSCF
+
+The active space is divided into fragments, and each state is a product of one CI vector per
+fragment. LASSCF optimizes these CI vectors and the orbitals. LASCI optimizes the CI vectors for
+fixed orbitals, which is LASSCF with every orbital frozen.
+
+Ref.
+    LASSCF: J. Chem. Theory Comput. 2020, 16, 4923 (doi:10.1021/acs.jctc.0c00222), where it is
+    called vLASSCF
+    See also:
+    J. Chem. Theory Comput. 2019, 15, 972 (doi:10.1021/acs.jctc.8b01009)
+    J. Phys. Chem. Lett. 2019, 10, 5507 (doi:10.1021/acs.jpclett.9b02077)
+    J. Chem. Phys. 2024, 161, 014106 (doi:10.1063/5.0215697)
+
+Modules:
+    lasci : LASCI, and the base class of all of the LAS classes
+    lasscf : LASSCF
+    lasscf_rdm : LASSCF with fragment solvers that return RDMs instead of CI vectors
+    localize : localize_init_guess, the initial guess of localized fragment orbitals
+    addons, productstate, las_ao2mo, chkfile : helpers
+
+LAS-PDFT is in pyscf.mcpdft.laspdft, and LASSCF nuclear gradients are in pyscf.grad.lasscf.
+'''
+
 class _DFLASCI: # Tag
     _keys = {'with_df'}
 

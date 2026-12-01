@@ -6,6 +6,11 @@ Frozen orbitals and frozen CI vectors in LASSCF.
 frozen works as in CASSCF: the listed orbitals (indices into mo_coeff) are not rotated in the
 orbital optimization. frozen_ci lists fragments whose CI vectors are not optimized: they keep
 their initial guess, either the one passed to the kernel or the default one.
+
+Neither one is available for LASCI (las.LASCI), which does not optimize orbitals. Analytical
+nuclear gradients (mc.nuc_grad_method ()) are not implemented with frozen or frozen_ci: the LASSCF
+energy is then not stationary with respect to all orbital rotations and CI vectors, which the
+gradient formula assumes, so it raises NotImplementedError.
 '''
 
 import numpy as np

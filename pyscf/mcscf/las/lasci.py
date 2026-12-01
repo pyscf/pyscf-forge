@@ -12,6 +12,15 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+'''
+LASCI: optimize the fragment CI vectors of a localized active space (LAS) wave function for fixed
+orbitals. The classes here are also the base classes of LASSCF.
+
+Ref.
+    J. Chem. Theory Comput. 2020, 16, 4923 (doi:10.1021/acs.jctc.0c00222); called vLASSCF there.
+    See pyscf.mcscf.las for related papers.
+'''
+
 from pyscf.scf.rohf import get_roothaan_fock
 from pyscf.scf.addons import canonical_orth_
 from pyscf import fci
@@ -73,10 +82,11 @@ def density_fit (las, auxbasis=None, with_df=None):
     new_las.with_df = with_df
     return new_las
 
+# Density fitting for the LAS classes (see density_fit). Like PySCF's _DFCAS, it is mixed into the
+# LAS class with lib.set_class, so all DF objects made from one LAS class share one class. It
+# defines no __init__, so las.__class__ (mf, ncas_sub, nelecas_sub) still works. It has no
+# docstring, so that help () and LAS-PDFT show the docstring of the LAS class.
 class _DFLASCIMixin (_DFLASCI):
-    '''Density fitting for the LAS classes (see density_fit). Like PySCF's _DFCAS, it is mixed
-    into the LAS class with lib.set_class, so all DF objects made from one LAS class share one
-    class. It defines no __init__, so las.__class__ (mf, ncas_sub, nelecas_sub) still works.'''
     __name_mixin__ = 'DF'
 
     cderi_ao2mo = las_ao2mo.cderi_ao2mo
@@ -294,6 +304,34 @@ def _eig_inactive_virtual (las, fock, orbsym=None):
 
 def canonicalize (las, mo_coeff=None, ci=None, casdm1fs=None, natorb_casdm1=None, veff=None,
                   h2eff_sub=None, orbsym=None):
+    '''Canonical orbitals: the inactive and the virtual orbitals diagonalize the Fock matrix
+    (orbitals in las.frozen keep their positions), and the active orbitals of each fragment are
+    natural orbitals of natorb_casdm1, with the CI vectors transformed to match. If natorb_casdm1
+    is not block-diagonal by fragment, the active orbitals are instead the natural orbitals of
+    the whole active space, and the returned ci is None.
+
+    Kwargs:
+        mo_coeff : ndarray of shape (nao,nmo)
+        ci : list (nfrags) of list (nroots) of ndarrays
+        casdm1fs : list (nfrags) of ndarrays of shape (2,ncas_sub[i],ncas_sub[i])
+            Spin-separated fragment 1-RDMs for the Fock matrix. Default: state-averaged, from
+            ci (the first local root, if there are several).
+        natorb_casdm1 : ndarray of shape (ncas,ncas)
+            Active-space 1-RDM whose natural orbitals are the active orbitals. Default: the
+            spin-summed 1-RDM made from casdm1fs.
+        veff : ndarray of shape (2,nao,nao)
+            Spin-separated effective potential for the Fock matrix
+        h2eff_sub : ndarray
+            Active-space ERIs as from get_h2eff, to be transformed to the new orbitals
+        orbsym : sequence of int
+            Irreps of the orbitals; the Fock matrix is then diagonalized within each irrep
+
+    Returns:
+        mo_coeff, mo_energy, mo_occ, ci, h2eff_sub
+            mo_energy is the diagonal of the Fock matrix, and zero for the active orbitals.
+            mo_occ is 2 for the inactive orbitals and the natural occupation of the active
+            orbitals. h2eff_sub is None if it was not passed.
+    '''
     if mo_coeff is None: mo_coeff = las.mo_coeff
     if ci is None: ci = las.ci
 
@@ -1117,6 +1155,60 @@ def _shift_svals (l, sv, r, rng):
     return l, sv, r
 
 class LASCINoSymm (casci.CASCI):
+    '''LASCI without point-group symmetry: optimize the CI vector of each fragment for fixed
+    orbitals. pyscf.mcscf.las.LASCI chooses this class, LASCISymm, or their density-fitted
+    versions to suit the SCF object.
+
+    Args:
+        mf : SCF object
+        ncas : int or sequence of int
+            Number of active orbitals in each fragment
+        nelecas : int, or sequence of int or of (int, int)
+            Number of active electrons in each fragment, total or (alpha, beta)
+
+    Kwargs:
+        ncore : int
+            Number of inactive orbitals, as in CASCI
+        spin_sub : int or sequence of int
+            Spin multiplicity of each fragment. Default: 1 + |nalpha - nbeta|
+
+    Attributes:
+        conv_tol_grad : float
+            Convergence threshold on the largest CI gradient element of the fixed-point
+            iteration over fragments. Default 1e-4.
+        conv_tol_self : float
+            Convergence threshold on the spread of the fragment solvers' energies, which
+            agree at self-consistency. Default 1e-10.
+        max_cycle_macro : int
+            Maximum number of cycles of the fixed-point iteration. Default 50.
+        init_guess_ci : str
+            Initial guess for the CI vectors: 'aufbau1' (default), 'aufbau' or 'vac'. See
+            get_init_guess_ci.
+        nroots : int
+            Number of states (rootspaces), set by state_average_. Default 1.
+        weights : list of float
+            Weight of each state in e_tot, set by state_average_.
+        fciboxes : list of fcibox objects
+            The CI solvers of each fragment, one for each state in fcisolvers
+        chkfile : str
+            Checkpoint file. Default: that of the SCF object.
+
+    Saved results:
+        converged : bool
+            Whether every state converged (see states_converged)
+        e_tot : float
+            Weighted average of e_states
+        e_states : ndarray of shape (nroots,)
+            Total energy of each state
+        e_cas : ndarray of shape (nroots,)
+            Active-space energy of each state: e_states minus the core energy, as in CASCI
+        e_lexc : list (nfrags) of list (nroots) of ndarrays
+            Excitation energies of the local roots of each fragment (see lroots in kernel)
+        ci : list (nfrags) of list (nroots) of ndarrays
+            CI vectors of each fragment in each state
+        mo_coeff, mo_energy : ndarrays
+            As in CASCI
+    '''
 
     get_space_info = get_space_info
     get_smults_fr = get_smults_fr
@@ -2543,6 +2635,13 @@ class LASCINoSymm (casci.CASCI):
     load_chk = load_chk_ = chkfile.load_las_
 
 class LASCISymm (casci_symm.CASCI, LASCINoSymm):
+    '''LASCI with point-group symmetry: as LASCINoSymm, and every operation of mol.groupname must
+    map each fragment onto itself.
+
+    Kwargs:
+        wfnsym_sub : sequence of int or str
+            Irrep of the CI vector of each fragment. Default: the totally symmetric irrep.
+    '''
 
     def __init__(self, mf, ncas, nelecas, ncore=None, spin_sub=None, wfnsym_sub=None):
         LASCINoSymm.__init__(self, mf, ncas, nelecas, ncore=ncore, spin_sub=spin_sub)

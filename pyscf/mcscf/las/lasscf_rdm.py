@@ -12,9 +12,17 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# RDM-based variant of LASSCF in which internal electronic structure of each
-# localized active subspace is decoupled from orbital rotation and the kernel
-# for obtaining RDMs given LAS Hamiltonians can be subclassed arbitrarily
+'''
+RDM-based LASSCF: the electronic structure of each fragment is decoupled from the orbital
+rotations, and the fragment solvers only need to return the energy and the 1- and 2-RDMs for the
+LAS Hamiltonian of their fragment. The solver can therefore be replaced by any function with that
+interface (see make_fcibox and examples/mcscf/las/40-lasscf_rdm.py). Only single-state calculations
+without point-group symmetry are supported.
+
+Ref.
+    J. Chem. Theory Comput. 2020, 16, 4923 (doi:10.1021/acs.jctc.0c00222); called vLASSCF there.
+    See pyscf.mcscf.las for related papers.
+'''
 
 import time
 import numpy as np
@@ -508,6 +516,28 @@ def _combine_init_guess_ci (las, ci0i, ci0g, norb, nelec, nroots):
 KEYS_RAGGED_LASSCF_RDM = {'casdm1frs': 1, 'casdm2fr': 1}
 
 class LASSCFNoSymm (lasscf.LASSCFNoSymm):
+    '''RDM-based LASSCF: the fragment solvers return 1- and 2-RDMs instead of CI vectors (see the
+    module docstring). Args, kwargs and attributes are as in pyscf.mcscf.las.lasscf.LASSCFNoSymm,
+    except that ci is None and the fragment RDMs are saved instead, and:
+
+    Attributes:
+        max_cycle_micro : int
+            As in LASSCFNoSymm, with default 3
+        max_cycle_rdmjk : int
+            Maximum number of cycles, in each macrocycle, that solve the fragment problems again
+            in the mean field of the new RDMs. Default 3.
+        conv_tol_rdmjkde : float
+            Convergence threshold of those cycles on the change in energy. Default 1e-8.
+        conv_tol_rdmjkddm : float
+            Convergence threshold of those cycles on the norm of the change in the RDMs.
+            Default: 3 * conv_tol_grad.
+
+    Saved results:
+        casdm1frs : list (nfrags) of ndarrays of shape (nroots, 2, ncas_sub[i], ncas_sub[i])
+            Spin-separated 1-RDM of each fragment in each state
+        casdm2fr : list (nfrags) of ndarrays of shape (nroots,) + (ncas_sub[i],)*4
+            Spin-summed 2-RDM of each fragment in each state
+    '''
 
     max_cycle_micro = getattr(__config__, 'mcscf_las_lasscf_rdm_LASSCF_max_cycle_micro', 3)
     max_cycle_rdmjk = getattr(__config__, 'mcscf_las_lasscf_rdm_LASSCF_max_cycle_rdmjk', 3)

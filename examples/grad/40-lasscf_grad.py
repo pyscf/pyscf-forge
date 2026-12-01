@@ -3,8 +3,10 @@
 '''
 LASSCF analytical nuclear gradients
 
-The gradients are available for single-state LASSCF without density fitting (see
-pyscf/mcscf/las and examples/mcscf/las for LASSCF itself).
+The gradients are available for LASSCF without density fitting, frozen orbitals or frozen CI
+vectors (see pyscf/mcscf/las and examples/mcscf/las for LASSCF itself). For state-averaged
+LASSCF, the gradient is that of the state-averaged energy, e_tot. The gradient of one state of a
+state-averaged calculation (e.g., mc.nuc_grad_method (state=1)) is not implemented.
 '''
 
 from pyscf import gto, scf

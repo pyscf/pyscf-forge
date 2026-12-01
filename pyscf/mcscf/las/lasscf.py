@@ -12,6 +12,18 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+'''
+LASSCF: optimize the fragment CI vectors and the orbitals of a localized active space (LAS) wave
+function, with a second-order (Newton-CG) algorithm over orbital rotations and CI vectors together.
+
+This carries out vLASSCF, but without Schmidt decompositions or fragment subspaces, so the
+orbital-optimization step scales no better than CASSCF.
+
+Ref.
+    J. Chem. Theory Comput. 2020, 16, 4923 (doi:10.1021/acs.jctc.0c00222); called vLASSCF there.
+    See pyscf.mcscf.las for related papers.
+'''
+
 from pyscf import gto, scf, lib, symm
 from pyscf import __config__
 from pyscf.mcscf import mc_ao2mo, mc1step
@@ -24,11 +36,6 @@ import numpy as np
 
 # This must be locked to CSF solver for the forseeable future, because I know of no other way to
 # handle spin-breaking potentials while retaining spin constraint
-
-# An implementation that carries out vLASSCF, but without utilizing Schmidt decompositions
-# or "fragment" subspaces, so that the orbital-optimization part scales no better than
-# CASSCF. Eventually to be modified into a true all-PySCF implementation of vLASSCF
-
 
 class MicroIterInstabilityException (Exception):
     pass
@@ -1709,6 +1716,39 @@ def get_grad_ci (las, mo_coeff=None, ci=None, h1eff_sub=None, h2eff_sub=None, ve
     return gci
 
 class LASSCFNoSymm (lasci.LASCINoSymm):
+    '''LASSCF without point-group symmetry: optimize the CI vector of each fragment and the
+    orbitals. pyscf.mcscf.las.LASSCF chooses this class, LASSCFSymm, or their density-fitted
+    versions to suit the SCF object. Args and the attributes not listed here are as in
+    pyscf.mcscf.las.lasci.LASCINoSymm.
+
+    Kwargs:
+        frozen : int or sequence of int
+            Orbitals that are not rotated, as in CASSCF: an int n freezes the lowest n
+            orbitals, and a sequence lists indices into mo_coeff
+        frozen_ci : sequence of int
+            Fragments whose CI vectors keep their initial guess
+
+    Attributes:
+        conv_tol_grad : float
+            Convergence threshold on the norms of the orbital and of the CI gradients.
+            Default 1e-4.
+        max_cycle_macro : int
+            Maximum number of macrocycles. Default 50.
+        min_cycle_macro : int
+            Minimum number of macrocycles. Default 0.
+        max_cycle_micro : int
+            Maximum number of conjugate-gradient iterations in each macrocycle. Default 5.
+        ah_level_shift : float
+            Level shift added to the Hessian, as in CASSCF. Default 1e-8.
+        trust_radius : float
+            If the preconditioned gradient step of a macrocycle is longer than this, a level
+            shift is added to shorten it (see get_level_shift). Default pi.
+        canonicalization : bool
+            Whether to canonicalize the orbitals at the end (see canonicalize). Default True.
+        frozen, frozen_ci : see Kwargs
+
+    The saved results are as in LASCINoSymm, plus mo_energy from the canonicalization.
+    '''
 
     max_cycle_micro = getattr(__config__, 'mcscf_las_lasscf_LASSCF_max_cycle_micro', 5)
     min_cycle_macro = getattr(__config__, 'mcscf_las_lasscf_LASSCF_min_cycle_macro', 0)
@@ -1868,13 +1908,18 @@ class LASSCFNoSymm (lasci.LASCINoSymm):
         super().check_sanity ()
         self.get_ugg () # constructor encounters impossible states and raises error
 
-    def nuc_grad_method(self):
+    def nuc_grad_method(self, state=None):
+        '''Analytical nuclear gradients of e_tot (the state-averaged energy, for
+        state-averaged LASSCF). The gradient of one state (state=i) is not implemented; see
+        pyscf.grad.lasscf.'''
         from pyscf.grad import lasscf
-        return lasscf.Gradients(self)
+        return lasscf.Gradients(self, state=state)
 
     Gradients = nuc_grad_method
 
 class LASSCFSymm (lasci.LASCISymm, LASSCFNoSymm):
+    '''LASSCF with point-group symmetry: as LASSCFNoSymm, with the wfnsym_sub kwarg and the
+    restrictions of pyscf.mcscf.las.lasci.LASCISymm.'''
 
     def __init__(self, mf, ncas, nelecas, ncore=None, spin_sub=None, wfnsym_sub=None, frozen=None,
                  frozen_ci=None):

@@ -134,6 +134,26 @@ class KnownValues (unittest.TestCase):
                 with self.assertRaises (NotImplementedError):
                     las1.nuc_grad_method ().kernel ()
 
+    def test_state_raises (self):
+        # Gradients of one state of a state-averaged calculation are not implemented; each of
+        # PySCF's ways of asking for one raises
+        las = run_las (sa=True)
+        calls = {'nuc_grad_method (state=1)': lambda: las.nuc_grad_method (state=1),
+                 'Gradients (state=1)': lambda: las.Gradients (state=1),
+                 'kernel (state=1)': lambda: las.nuc_grad_method ().kernel (state=1),
+                 'as_scanner (state=1)': lambda: las.nuc_grad_method ().as_scanner (state=1)}
+        def set_state ():
+            g = las.nuc_grad_method ()
+            g.state = 1
+            g.kernel ()
+        calls['.state = 1'] = set_state
+        for label, call in calls.items ():
+            with self.subTest (label):
+                with self.assertRaises (NotImplementedError):
+                    call ()
+        with self.subTest ('state average'):
+            self.assertIsNone (las.nuc_grad_method ().state)
+
 if __name__ == "__main__":
     print("Full Tests for LASSCF gradients against finite differences")
     unittest.main()

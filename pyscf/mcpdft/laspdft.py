@@ -61,7 +61,9 @@ def _has_lroots (ci):
     return False
 
 def _get_mcpdft_child_class(mc, _pdft_class=_LASPDFT):
-    mc_doc = (mc.__class__.__doc__ or 'No docstring for MC-SCF parent method')
+    # The DF classes made by lib.set_class have no docstring of their own
+    mc_doc = next ((k.__doc__ for k in mc.__class__.__mro__ if k.__doc__),
+                   'No docstring for MC-SCF parent method')
 
     class PDFT(_pdft_class, mc.__class__):
         __doc__ = mc_doc + '\n\n' + _pdft_class.__doc__

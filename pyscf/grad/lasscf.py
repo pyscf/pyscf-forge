@@ -22,11 +22,14 @@
 '''
 LASSCF analytical nuclear gradients
 
-Ref.
-J. Comput. Chem., 5, 589
+The gradient is that of las.e_tot: the energy of a single-state LASSCF calculation, or the
+state-averaged energy of a state-averaged one. The gradient of one state of a state-averaged
+calculation would require solving response equations for the state-averaging constraint, which
+is not implemented, so the state arguments of PySCF's gradient API raise NotImplementedError.
+Density fitting, frozen orbitals (las.frozen) and frozen CI vectors (las.frozen_ci) are not
+supported either.
 
-MRH: copied from pyscf.grad.casscf.py on 12/07/2019
-Contains my modifications for SA-CASSCF gradients
+Based on pyscf/grad/casscf.py (copied on 12/07/2019), with these modifications:
 1. Generalized Fock has nonzero i->a and u->a
 2. Memory footprint for differentiated eris bugfix
 '''
@@ -152,10 +155,10 @@ def grad_elec(las_grad, mo_coeff=None, ci=None, atmlst=None, verbose=None):
         de[k] += numpy.einsum('xij,ij->x', vhf1c[:,p0:p1], dm1[p0:p1]) * 2
         de[k] += numpy.einsum('xij,ij->x', vhf1a[:,p0:p1], dm_core[p0:p1]) * 2
 
-    log.timer('CASSCF nuclear gradients', *time0)
+    log.timer('LASSCF nuclear gradients', *time0)
     return de
 
-def as_scanner(mcscf_grad):
+def as_scanner(mcscf_grad, state=None):
     '''Generating a nuclear gradients scanner/solver (for geometry optimizer).
 
     The returned solver is a function. This function requires one argument
@@ -177,6 +180,7 @@ def as_scanner(mcscf_grad):
     >>> etot, grad = mc_grad_scanner(gto.M(atom='N 0 0 0; N 0 0 1.1'))
     >>> etot, grad = mc_grad_scanner(gto.M(atom='N 0 0 0; N 0 0 1.5'))
     '''
+    _check_no_state (state)
     if isinstance(mcscf_grad, lib.GradScanner):
         return mcscf_grad
 
@@ -206,11 +210,28 @@ class LASSCF_GradScanner(lib.GradScanner):
         return e_tot, de
 
 
+_STATE_NOT_IMPLEMENTED = ('LASSCF nuclear gradients of one state of a state-averaged '
+    'calculation (this would require solving response equations for the state-averaging '
+    'constraint). Without state, the gradient is that of the state-averaged energy (las.e_tot).')
+
+def _check_no_state (state):
+    if state is not None:
+        raise NotImplementedError (_STATE_NOT_IMPLEMENTED)
+
 class Gradients(casci_grad.Gradients):
-    '''Non-relativistic restricted Hartree-Fock gradients'''
+    '''LASSCF analytical nuclear gradients: the gradient of las.e_tot (the state-averaged energy,
+    for state-averaged LASSCF). See the module docstring for what is not supported.'''
     grad_elec = grad_elec
 
-    def kernel(self, mo_coeff=None, ci=None, atmlst=None, verbose=None):
+    def __init__(self, las, state=None):
+        _check_no_state (state)
+        casci_grad.Gradients.__init__(self, las)
+        # As in PySCF's CASCI gradients, state=None means the state average
+        self.state = None
+
+    def kernel(self, mo_coeff=None, ci=None, atmlst=None, state=None, verbose=None):
+        _check_no_state (state)
+        _check_no_state (self.state)
         log = logger.new_logger(self, verbose)
         if atmlst is None:
             atmlst = self.atmlst
