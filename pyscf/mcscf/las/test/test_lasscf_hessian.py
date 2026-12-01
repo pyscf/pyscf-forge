@@ -69,6 +69,9 @@ def itsec (vorb, vci):
 # Regression fingerprints of the Newton-CG operators. test_hess_<out>_<in> checks the <out> block
 # of H x for x nonzero only in <in>; test_hess_from_<sector> checks every block of H x for x
 # nonzero only in that orbital-rotation sector.
+# The references come from mrh tests/lasscf/test_lasscf_sync.py (2020-2021), regenerated in mrh
+# commits a33d27cf (2026-04-09), 8884c4c7 (2026-04-14) and 3eed4bcf (2026-10-31; sign
+# conventions of the CSF basis changed in PySCF-Forge PR #225).
 class KnownValues(unittest.TestCase):
     def test_grad_fingerprint (self):
         gorb0, gci0, gx0 = las.get_grad (ugg=ugg)

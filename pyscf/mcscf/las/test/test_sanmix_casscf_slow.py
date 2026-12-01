@@ -49,6 +49,7 @@ def tearDownModule():
 
 class KnownValues(unittest.TestCase):
     def test_energies (self):
+        # References from mrh tests/fci/test_sanmix_casscf.py, commit 4d414140 (2020-08-24)
         self.assertAlmostEqual (mc.e_tot, -75.43571816597, 9)
         self.assertAlmostEqual (mc.e_states[0], -75.4219814122, 7)
         self.assertAlmostEqual (mc.e_states[1], -75.4425865429, 7)

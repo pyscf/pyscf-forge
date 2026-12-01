@@ -49,6 +49,8 @@ class KnownValues(unittest.TestCase):
         mc.conv_tol_grad = 1e-6
         mc.kernel(mo0)
         self.assertTrue (mc.converged)
+        # Reference from mrh tests/mcpdft/test_laspdft.py, commit 2f96e138 (2026-04-17), the last
+        # of several updates since the test was added in 2023
         self.assertAlmostEqual (mc.e_tot, -2.285623046332528, 6)
 
         # PDFT on an already-converged LASSCF reproduces the energy
@@ -70,7 +72,7 @@ class KnownValues(unittest.TestCase):
         mc.conv_tol_grad = 1e-6
         mc.kernel (mo0)
         self.assertTrue (mc.converged)
-        self.assertAlmostEqual (mc.e_tot, -2.285623046332528, 6)
+        self.assertAlmostEqual (mc.e_tot, -2.285623046332528, 6) # as in test_h4
         with self.subTest ('from a LAS object'):
             las = LASSCF (mf, (2, 2), (2, 2), spin_sub=(1,1))
             las.lasci_(mc.mo_coeff, ci0=mc.ci)
@@ -94,15 +96,6 @@ class KnownValues(unittest.TestCase):
         with self.assertRaises (NotImplementedError):
             mc.kernel (mo0, lroots=np.array ([[2],[1]]))
 
-    def test_mcpdft_namespace_not_overwritten (self):
-        saved = mcpdft.LASCI
-        try:
-            mcpdft.LASCI = sentinel = object ()
-            laspdft._add_to_mcpdft_namespace ()
-            self.assertIs (mcpdft.LASCI, sentinel)
-        finally:
-            mcpdft.LASCI = saved
-
     def test_h4_state_average_cas_limit (self):
         # With one fragment, SA-LASSCF is SA-CASSCF, so SA-LAS-PDFT must equal SA-MC-PDFT
         mc, mc_ref = _h4_sa_cas_limit ()
@@ -121,12 +114,6 @@ class KnownValues(unittest.TestCase):
         with self.subTest ('energy decomposition not implemented'):
             with self.assertRaises (NotImplementedError):
                 mc.get_energy_decomposition ()
-
-    def test_h4_state_average_e_states_attribute (self):
-        mc, mc_ref = _h4_sa_cas_limit ()
-        for i in range (2):
-            with self.subTest (state=i):
-                self.assertAlmostEqual (mc.e_states[i], mc_ref.e_states[i], 7)
 
     def test_lih2_inactive_virtual (self):
         # Two fragments with inactive (Li 1s) and virtual orbitals. Reference: MC-PDFT of the

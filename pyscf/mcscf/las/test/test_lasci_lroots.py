@@ -25,7 +25,9 @@ from c2h4n4_struct import structure as struct
 from pyscf.mcscf.las.lasscf import LASSCF
 
 def setUpModule():
-    global mol, mol_symm, las, las_symm, las_ref, states, states_symm, weights, mo, mo_symm, lroots, _check_
+    # Everything the tests share is computed here, once, and is not modified by the tests: each
+    # test works on a copy made by state_average.
+    global mol, mol_symm, las, las_symm, las_ref, states, states_symm, weights, mo, mo_symm, lroots
     xyz = '''6        2.215130000      3.670330000      0.000000000
     1        3.206320000      3.233120000      0.000000000
     1        2.161870000      4.749620000      0.000000000
@@ -55,7 +57,6 @@ def setUpModule():
     mo = las.localize_init_guess (frags, mf.mo_coeff)
     mo_symm = las_symm.localize_init_guess (frags, mf_symm.mo_coeff)
     del a, frags
-    #las.kernel (mo)
 
     # State list contains a couple of different 4-frag interactions
     states  = {'charges': [[0,0,0,0],[1,1,-1,-1],[2,-1,-1,0],[1,0,0,-1],[1,1,-1,-1],[2,-1,-1,0],[1,0,0,-1]],
@@ -65,7 +66,6 @@ def setUpModule():
     states_symm = copy.deepcopy (states)
     states_symm['wfnsyms'] = [[0,0,0,0],[1,1,1,1],[0,1,1,0],[1,0,0,1],[1,1,1,1],[0,1,1,0],[1,0,0,1]]
     weights = [1.0,] + [0.0,]*6
-    las_ref = [None, None]
 
     # Local excitation list (avoid exciting zero electrons)
     lroots = np.array ([[3,2,1,2,2,1,2],
@@ -73,21 +73,19 @@ def setUpModule():
                         [3,2,2,2,2,2,2],
                         [3,2,2,2,2,2,2]])
 
-def _check_():
-    if not las.converged: las.kernel (mo)
+    # Ground-state LASSCF, then the state-averaged reference with all orbitals frozen (i.e.,
+    # LASCI with one root in each fragment)
+    las.kernel (mo)
     assert (las.converged)
-    if not las_symm.converged: las_symm.kernel (mo_symm)
+    las_symm.kernel (mo_symm)
     assert (las_symm.converged)
-    if las_ref[0] is None:
-        las_ref[0] = las.state_average (weights=weights, **states)
-        las_ref[0].frozen = range (mo.shape[1])
-        las_ref[0].kernel ()
-        assert (las_ref[0].converged)
-    if las_ref[1] is None:
-        las_ref[1] = las_symm.state_average (weights=weights, **states_symm)
-        las_ref[1].frozen = range (mo_symm.shape[1])
-        las_ref[1].kernel ()
-        assert (las_ref[1].converged)
+    las_ref = []
+    for my_las, my_states in ((las, states), (las_symm, states_symm)):
+        my_ref = my_las.state_average (weights=weights, **my_states)
+        my_ref.frozen = range (my_las.mo_coeff.shape[1])
+        my_ref.kernel ()
+        assert (my_ref.converged)
+        las_ref.append (my_ref)
 
 def _lrootsout (las):
     lout = np.zeros_like (lroots)
@@ -98,50 +96,32 @@ def _lrootsout (las):
     return lout
 
 def tearDownModule():
-    global mol, mol_symm, las, las_symm, las_ref, states, states_symm, weights, mo, mo_symm, lroots, _check_, _lrootsout
+    global mol, mol_symm, las, las_symm, las_ref, states, states_symm, weights, mo, mo_symm, lroots
     mol.stdout.close (), mol_symm.stdout.close ()
-    del mol, mol_symm, las, las_symm, las_ref, states, states_symm, weights, mo, mo_symm, lroots, _check_, _lrootsout
+    del mol, mol_symm, las, las_symm, las_ref, states, states_symm, weights, mo, mo_symm, lroots
 
 class KnownValues(unittest.TestCase):
-    def test_sanity (self):
-        _check_()
-        las_test = las_ref[0].state_average (weights=weights, **states)
+    def _check_lroots (self, las0, my_states, my_ref):
+        # LASCI with lroots, starting from las0, gives the same ground-state energies as my_ref
+        las_test = las0.state_average (weights=weights, **my_states)
         las_test.lasci (lroots=lroots)
-        self.assertAlmostEqual (lib.fp (las_test.e_states), lib.fp (las_ref[0].e_states), 5)
+        self.assertAlmostEqual (lib.fp (las_test.e_states), lib.fp (my_ref.e_states), 5)
         self.assertTrue (las_test.converged)
         self.assertTrue (np.all (_lrootsout(las_test)==lroots))
         e_lexc = np.concatenate ([item for sublist in las_test.e_lexc for item in sublist])
         self.assertTrue (np.all (e_lexc>-1e-8))
+
+    def test_sanity (self):
+        self._check_lroots (las_ref[0], states, las_ref[0])
 
     def test_convergence_slow (self):
-        _check_()
-        las_test = las.state_average (weights=weights, **states)
-        las_test.lasci (lroots=lroots)
-        self.assertAlmostEqual (lib.fp (las_test.e_states), lib.fp (las_ref[0].e_states), 5)
-        self.assertTrue (las_test.converged)
-        self.assertTrue (np.all (_lrootsout(las_test)==lroots))
-        e_lexc = np.concatenate ([item for sublist in las_test.e_lexc for item in sublist])
-        self.assertTrue (np.all (e_lexc>-1e-8))
+        self._check_lroots (las, states, las_ref[0])
 
     def test_sanity_symm (self):
-        _check_()
-        las_test = las_ref[1].state_average (weights=weights, **states_symm)
-        las_test.lasci (lroots=lroots)
-        self.assertAlmostEqual (lib.fp (las_test.e_states), lib.fp (las_ref[1].e_states), 5)
-        self.assertTrue (las_test.converged)
-        self.assertTrue (np.all (_lrootsout(las_test)==lroots))
-        e_lexc = np.concatenate ([item for sublist in las_test.e_lexc for item in sublist])
-        self.assertTrue (np.all (e_lexc>-1e-8))
+        self._check_lroots (las_ref[1], states_symm, las_ref[1])
 
     def test_convergence_symm_slow (self):
-        _check_()
-        las_test = las_symm.state_average (weights=weights, **states_symm)
-        las_test.lasci (lroots=lroots)
-        self.assertAlmostEqual (lib.fp (las_test.e_states), lib.fp (las_ref[1].e_states), 5)
-        self.assertTrue (las_test.converged)
-        self.assertTrue (np.all (_lrootsout(las_test)==lroots))
-        e_lexc = np.concatenate ([item for sublist in las_test.e_lexc for item in sublist])
-        self.assertTrue (np.all (e_lexc>-1e-8))
+        self._check_lroots (las_symm, states_symm, las_ref[1])
 
 
 if __name__ == "__main__":
