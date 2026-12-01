@@ -325,7 +325,7 @@ class TestGASFCISolver(unittest.TestCase):
             with solver.make_rdm_plan(norb, nelec) as plan:
                 bra, ket = rng.normal(size=(2, plan.ndet))
                 bra *= 1.3 / numpy.linalg.norm(bra)
-                ket *= .7 / numpy.linalg.norm(ket)
+                ket *= 0.7 / numpy.linalg.norm(ket)
                 vectors = ((ket, ket), (bra, ket), (bra * 0, ket),
                            (ket, bra), (ket, ket))
                 with lib.with_omp_threads(1):

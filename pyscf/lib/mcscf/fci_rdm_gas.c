@@ -1439,7 +1439,7 @@ static int rdm_try_compact_ab(const gas_rdm_plan_t *plan,
                 beta_tile = (uint32_t)room;
         }
         size_t src_elems = (size_t)beta_tile * max_hits;
-        /* Prepare all compact panels and indices before updating this batch. */
+        /* Reserve scratch before updating this batch. */
         if (rdm_arena_reserve(workspace, src_elems + dst_elems + index_elems) != GAS_SUCCESS)
                 return 0;
         double *src_t = workspace->arena;
