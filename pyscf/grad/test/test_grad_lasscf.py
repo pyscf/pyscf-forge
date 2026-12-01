@@ -41,20 +41,14 @@ def diatomic(atom1, atom2, r, basis, ncas, nelecas, charge=None, spin=None, cas_
 
     ss = spin * (spin + 2) * 0.25
     mo = mc.mo_coeff
-    #mc = mc.multi_state([1.0 / float(nstates), ] * nstates, 'lin')
     mc.fix_spin_(ss=ss)
-    #mc.conv_tol = 1e-12
-    #mc.conv_grad_tol = 1e-6
-    #mo = None
 
     mc_grad = mc.run(mo).nuc_grad_method()
-    #mc_grad.conv_rtol = 1e-12
 
     las = LASSCF (mf,(2,),(2,), spin_sub=(1))
     frag_atom_list = [list (range (2))]
     mo_coeff = las.localize_init_guess (frag_atom_list, mf.mo_coeff)
     las.kernel (mo_coeff)
-    #las_grad = las.Gradients()
     las_grad = las.nuc_grad_method()
 
     return mc_grad,las_grad
