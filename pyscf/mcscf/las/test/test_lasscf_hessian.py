@@ -35,8 +35,6 @@ def setUpModule():
     las = LASSCF (mf, (4,4), ((3,1),(1,3)), spin_sub=(3,3))
     las.max_cycle_macro = 1
     las.kernel ()
-    # TODO: fix?
-    #assert (las.converged)
     las.mo_coeff = np.loadtxt (os.path.join (topdir, 'lasscf_hessian_mo.dat'))
     las.ci = [[np.loadtxt (os.path.join (topdir, 'lasscf_hessian_ci0.dat'))],
               [-np.loadtxt (os.path.join (topdir, 'lasscf_hessian_ci1.dat')).T]]
@@ -89,13 +87,6 @@ class KnownValues(unittest.TestCase):
 
     def test_hdiag_orb_fingerprint (self):
         hdiag = itsec (*ugg.unpack (h_op._get_Hdiag ()))
-        #refs = np.zeros_like (x)
-        #xp = x.copy ()
-        #for i in range (len (x)):
-        #    xp[:] = 0
-        #    xp[i] = 1
-        #    refs[i] = h_op (xp)[i]
-        #refs = itsec (*ugg.unpack (refs))
         refs = [1.8702702560469948,
                 0.33670049827960724,
                 7.600706629982519,
