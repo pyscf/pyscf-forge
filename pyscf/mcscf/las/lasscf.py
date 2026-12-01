@@ -113,7 +113,6 @@ def kernel (las, mo_coeff=None, ci0=None, conv_tol_grad=1e-4,
 
         casdm1s_new = las.make_casdm1s_sub (ci=ci1)
         if not isinstance (las, _DFLASCI):
-            #veff = las.get_veff (mo_coeff=mo_coeff, ci=ci1)
             veff = las.get_veff (dm = las.make_rdm1s (mo_coeff=mo_coeff, ci=ci1))
         if isinstance (las, _DFLASCI):
             dcasdm1s = [dm_new - dm_old for dm_new, dm_old in zip (casdm1s_new, casdm1s_sub)]
@@ -224,7 +223,6 @@ def kernel (las, mo_coeff=None, ci0=None, conv_tol_grad=1e-4,
             mo_coeff, ci1, h2eff_sub = H_op.update_mo_ci_eri (x, h2eff_sub)
             t1 = log.timer ('LASSCF Hessian update', *t1)
 
-            #veff = las.get_veff (mo_coeff=mo_coeff, ci=ci1)
             veff = las.get_veff (dm = las.make_rdm1s (mo_coeff=mo_coeff, ci=ci1))
             t1 = log.timer ('LASSCF get_veff after secondorder', *t1)
         except MicroIterInstabilityException as e:
@@ -1064,10 +1062,6 @@ class LASSCF_HessianOperator (sparse_linalg.LinearOperator):
             eri_tmp[:,:,:,:] = self.eri_cas[:,:,:,:]
             eri_tmp[i:j,:,:,i:j] = 0.0
             err_h1rs -= 2.0 * np.tensordot (tdm1rs, eri_tmp, axes=((2,3),(0,3)))
-            #err_dm1rs = 2 * (tdm1frs.sum (0) - tdm1rs)
-            #err_h1rs = np.tensordot (err_dm1rs, self.eri_cas, axes=2)
-            #err_h1rs += err_h1rs[:,::-1] # ja + jb
-            #err_h1rs -= np.tensordot (err_dm1rs, self.eri_cas, axes=((2,3),(0,3)))
             h1frs[isub][:,:,:,:] += err_h1rs[:,:,i:j,i:j]
         lib.logger.timer (self.las, 'LASSCF get_veff_Heff 5', *t4)
 
@@ -1108,7 +1102,6 @@ class LASSCF_HessianOperator (sparse_linalg.LinearOperator):
 
     def _matvec (self, x):
         log = lib.logger.new_logger (self.las, self.las.verbose)
-#        extra_timing = getattr (self.las, '_extra_hessian_timing', False)
         extra_timing = getattr (self.las, '_extra_hessian_timing', True)
         extra_timer = log.timer if extra_timing else log.timer_debug1
         t0 = (lib.logger.process_clock(), lib.logger.perf_counter())
@@ -1280,7 +1273,6 @@ class LASSCF_HessianOperator (sparse_linalg.LinearOperator):
                 h1s[:,:,:] = h1_core[:,k:l,k:l].copy ()
                 h1s[:,:,:] += np.tensordot (h2, dm1, axes=2)[None,k:l,k:l]
                 h1s[:,:,:] -= np.tensordot (dm1s, h2, axes=((1,2),(2,1)))[:,k:l,k:l]
-                #h1s[:,:,:] += h1s.transpose (0,2,1)
                 h1s[:,:,:] += h1s_prime[:,:,:]
         Kci0 = self.Hci_all (None, h1frs, h2, self.ci)
         Kci0 = [[Kc - c*(c.dot (Kc)) for Kc, c in zip (Kcr, cr)]
