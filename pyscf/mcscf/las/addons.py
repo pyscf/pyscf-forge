@@ -360,22 +360,11 @@ def _ci_outer_product (ci_f, norb_f, nelec_f):
         ci_dp = ci_dp.transpose (0,3,1,4,2,5).reshape (
             lroots*shape[0], ndeta*shape[1], ndetb*shape[2]
         )
-    #norm_dp = linalg.norm (ci_dp.reshape (ci_dp.shape[0],-1), axis=1)
-    #ci_dp /= norm_dp[:,None,None]
     def gen_ci_dp (buf=None):
         if buf is None:
             ci = np.empty ((ndet_a,ndet_b), dtype=ci_f[-1].dtype)
         else:
             ci = np.asarray (buf.flat[:ndet_a*ndet_b]).reshape (ndet_a, ndet_b)
-        #ci_dp = ci_f[-1].reshape (shape_f[-1])
-        #for ci_r, shape in zip (ci_f[-2::-1], shape_f[-2::-1]):
-        #    lroots, ndeta, ndetb = ci_dp.shape
-        #    ci_dp = np.multiply.outer (ci_dp, ci_r.reshape (shape))
-        #    ci_dp = ci_dp.transpose (0,3,1,4,2,5).reshape (
-        #        lroots*shape[0], ndeta*shape[1], ndetb*shape[2]
-        #    )
-        #norm_dp = linalg.norm (ci_dp.reshape (ci_dp.shape[0],-1), axis=1)
-        #ci_dp /= norm_dp[:,None,None]
         for vec in ci_dp:
             ci[:,:] = 0.0
             ci[idx] = vec[:,:]
