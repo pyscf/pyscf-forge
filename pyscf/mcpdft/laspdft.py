@@ -33,10 +33,7 @@ mcpdft.LASSCF (mf, 'tPBE', (2, 2), (2, 2)). Without that import, mcpdft.LASSCF d
 (Importing mrh.my_pyscf.mcpdft also imports this module.)
 '''
 
-from pyscf.mcscf.addons import StateAverageMCSCFSolver
 import numpy as np
-from pyscf.mcpdft.otfnal import transfnal, get_transfnal
-from pyscf.mcpdft.mcpdft import _get_e_decomp
 from pyscf.mcpdft.mcpdft import _PDFT
 
 class _LASPDFT(_PDFT):

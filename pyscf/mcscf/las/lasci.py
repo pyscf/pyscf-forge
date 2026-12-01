@@ -35,8 +35,7 @@ from pyscf.mcscf.las.addons import state_average_n_mix, get_h1e_zipped_fcisolver
 from pyscf.mcscf.las import _DFLASCI, localize, las_ao2mo
 from pyscf.mcscf.las import chkfile
 from pyscf.mcscf.las.productstate import ImpureProductStateFCISolver, state_average_fcisolver
-from itertools import combinations, permutations, product
-from scipy.sparse import linalg as sparse_linalg
+from itertools import combinations, permutations
 from scipy import linalg
 import numpy as np
 import copy
@@ -432,13 +431,6 @@ def canonicalize (las, mo_coeff=None, ci=None, casdm1fs=None, natorb_casdm1=None
     mo_ene[ncore:][:sum (ncas_sub)] = 0.0
     mo_coeff = mo_coeff @ umat
     if orbsym is not None:
-        '''
-        print ("This is the second call to label_orb_symm inside of canonicalize")
-        orbsym = symm.label_orb_symm (las.mol, las.mol.irrep_id,
-                                      las.mol.symm_orb, mo_coeff,
-                                      s=las._scf.get_ovlp ())
-        #mo_coeff = las.label_symmetry_(mo_coeff)
-        '''
         mo_coeff = lib.tag_array (mo_coeff, orbsym=orbsym)
     t = log.timer_debug1 ('Canonicalize final mo_coeff', *t)
     if h2eff_sub is not None:
@@ -1234,7 +1226,7 @@ class LASCINoSymm (casci.CASCI):
         nel_tot = [0, 0]
         new_nelecas = []
         for ix, nel in enumerate (nelecas):
-            if isinstance (nel, (int, np.integer)):
+            if lib.isinteger (nel):
                 nb = nel // 2
                 na = nb + (nel % 2)
             else:
@@ -2556,7 +2548,7 @@ class LASCINoSymm (casci.CASCI):
         return all (self.states_converged)
     @converged.setter
     def converged (self, x):
-        if hasattr (x, '__len__'):
+        if lib.issequence (x):
             self.states_converged = list (x)
         else:
             self.states_converged = [x,]*self.nroots
@@ -2685,9 +2677,6 @@ class LASCISymm (casci_symm.CASCI, LASCINoSymm):
             ci0 = self.ci
 
         # Initialize/overwrite mo_coeff.orbsym. Don't pass ci0 because it's not the right shape
-        lib.logger.info (self, ("LASCI lazy hack note: lines below reflect the point-group "
-                                "symmetry of the whole molecule but not of the individual "
-                                "subspaces"))
         mo_coeff = self.mo_coeff = self.label_symmetry_(mo_coeff.copy ())
         return LASCINoSymm.kernel(self, mo_coeff=mo_coeff, ci0=ci0, lroots=lroots,
             lweights=lweights, verbose=verbose, assert_no_dupes=assert_no_dupes,

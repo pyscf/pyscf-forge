@@ -14,7 +14,6 @@
 
 import h5py
 from pyscf.lib.chkfile import load
-from pyscf.lib.chkfile import load_mol, save_mol
 
 KEYS_CONFIG_LASSCF = ['ncas', 'nelecas', 'ncore', 'ncas_sub', 'nelecas_sub']
 KEYS_SACONSTR_LASSCF = ['weights', 'charges', 'spins', 'smults', 'wfnsyms']

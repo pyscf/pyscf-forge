@@ -13,10 +13,9 @@
 # limitations under the License.
 
 import numpy as np
-from scipy import linalg, special
-from scipy.sparse.linalg import LinearOperator
-from pyscf.lib import logger, temporary_env
-from pyscf.mcscf.addons import StateAverageMCSCFSolver, StateAverageMixFCISolver, state_average_mix
+from scipy import special
+from pyscf.lib import logger, temporary_env, issequence
+from pyscf.mcscf.addons import StateAverageMixFCISolver, state_average_mix
 from pyscf.mcscf.addons import StateAverageMixFCISolver_state_args as _state_arg
 from pyscf.mcscf.addons import StateAverageMixFCISolver_solver_args as _solver_arg
 from pyscf.fci.direct_spin1 import _unpack_nelec
@@ -184,7 +183,7 @@ def get_h1e_zipped_fcisolver (fcisolver):
             log = logger.new_logger(self, verbose)
             es = []
             cs = []
-            if isinstance (ecore, (int, float, np.integer, np.floating)):
+            if not issequence (ecore):
                 ecore = [ecore,] * len (h1)
             if orbsym is None: orbsym=self.orbsym
             for solver, my_args, my_kwargs in self._loop_solver(_state_arg (ci0), _solver_arg (h1), _state_arg (ecore)):

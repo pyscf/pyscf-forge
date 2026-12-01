@@ -24,7 +24,6 @@ Ref.
     See pyscf.mcscf.las for related papers.
 '''
 
-import time
 import numpy as np
 from scipy import linalg, sparse
 from scipy.sparse import linalg as sparse_linalg
@@ -420,7 +419,7 @@ class RDMSolver (lib.StreamObject):
     def _get_csf_solver (self, nelec):
         smult = getattr (self, 'smult', None)
         if smult is None:
-            if (self.spin is None) or isinstance (nelec, (list, tuple, np.ndarray)):
+            if (self.spin is None) or lib.issequence (nelec):
                 nelec = _unpack_nelec (nelec)
                 smult = abs (nelec[0] - nelec[1]) + 1
             else:
@@ -448,7 +447,7 @@ class FCIBox (lib.StreamObject):
 
     def kernel (self, h1rs, h2, norb, nelec, ci0=None, verbose=None,
             max_memory=None, ecore=0, orbsym=None):
-        if isinstance (ecore, (int, float, np.integer, np.floating)):
+        if not lib.issequence (ecore):
             ecore = [ecore,] * len (h1rs)
         erdm = []
         dm1rs = []
@@ -504,7 +503,7 @@ def make_fcibox (mol, kernel=None, get_init_guess=None, spin=None, smult=None):
 
 def _combine_init_guess_ci (las, ci0i, ci0g, norb, nelec, nroots):
     if nroots>1: raise NotImplementedError ("Multiple local roots for lasscf_rdm")
-    if getattr (ci0i, '__len__', None) is None: return ci0g
+    if not lib.issequence (ci0i): return ci0g
     if len (ci0i) != 2: return ci0g
     for n, ci0in in enumerate (ci0i):
         if not isinstance (ci0in, np.ndarray): return ci0g

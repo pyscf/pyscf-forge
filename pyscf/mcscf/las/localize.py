@@ -14,7 +14,7 @@
 
 import numpy as np
 from pyscf.lo import orth
-from pyscf.lib import tag_array, logger
+from pyscf.lib import tag_array, logger, isintsequence
 
 def _get_minmax_occs (las, norb_f, nelec_f, smults_f, mo_occ):
     norb = sum (norb_f)
@@ -327,7 +327,7 @@ def interpret_frags_atoms (mol, frags_atoms, frags_by_AOs=False):
         frags_orbs : list of list of int
             AO indices of each fragment
     '''
-    frags_atoms_int = all ([all ([isinstance (i, (int,np.integer)) for i in j]) for j in frags_atoms])
+    frags_atoms_int = all (isintsequence (j) for j in frags_atoms)
     frags_atoms_str = all ([all ([isinstance (i, (str,np.character)) for i in j]) for j in frags_atoms])
     if frags_atoms_int:
         if frags_by_AOs: return frags_atoms

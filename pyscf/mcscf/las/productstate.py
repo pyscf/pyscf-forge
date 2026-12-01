@@ -19,7 +19,6 @@ from pyscf.scf.addons import canonical_orth_
 from pyscf.fci import cistring
 from pyscf.mcscf.addons import state_average as state_average_mcscf
 from pyscf.csf_fci.csf import CSFFCISolver
-from pyscf.csf_fci.csfstring import CSFTransformer
 from pyscf.mcscf.las.addons import StateAverageNMixFCISolver
 from itertools import combinations
 
@@ -50,7 +49,7 @@ class ProductStateFCISolver (StateAverageNMixFCISolver, lib.StreamObject):
         log.info ('Entering product-state fixed-point CI iteration')
         for it in range (max_cycle_macro):
             ci0 = self.get_init_guess (ci1, norb_f, nelec_f, h1, h2)
-            # Issue #86: put get_init_guess INSIDE the iteration in case _1shot below encounters
+            # mrh issue #86: put get_init_guess INSIDE the iteration in case _1shot below encounters
             # linear dependencies and can't populate all CI vectors for all fragments.
             h1eff, h0eff, ci0 = self.project_hfrag (h1, h2, ci0, norb_f, nelec_f,
                 ecore=ecore, **kwargs)
@@ -75,7 +74,7 @@ class ProductStateFCISolver (StateAverageNMixFCISolver, lib.StreamObject):
                    'cycles').format (conv_str, it))
         if not converged:
             ci1 = self.get_init_guess (ci1, norb_f, nelec_f, h1, h2)
-            # Issue #86: see above, same problem
+            # mrh issue #86: see above, same problem
             self._debug_csfs (log, ci0, ci1, norb_f, nelec_f, grad)
         energy_elec = self.energy_elec (h1, h2, ci1, norb_f, nelec_f,
             ecore=ecore, efinal=e, **kwargs)
@@ -310,12 +309,17 @@ class ProductStateFCISolver (StateAverageNMixFCISolver, lib.StreamObject):
             try:
                 a, b = s.make_rdm1s (c, no, nelec)
             except AssertionError as e:
-                print (type (c), np.asarray (c).shape, no, nelec, ix, type (s), getattr (s, 'weights', None))
+                lib.logger.error (self, 'make_rdm1s failed for fragment %d: c is %s of shape %s, '
+                                  'norb = %d, nelec = %s, solver %s with weights %s', ix, type (c),
+                                  np.asarray (c).shape, no, nelec, type (s),
+                                  getattr (s, 'weights', None))
                 raise (e)
             except ValueError as e:
-                print ("frag=",ix,"nroots=",s.nroots,"no=",no,"ne=",nelec,'c.shape=',np.asarray(c).shape)
+                lib.logger.error (self, 'make_rdm1s failed for fragment %d: nroots = %d, norb = %d, '
+                                  'nelec = %s, c of shape %s', ix, s.nroots, no, nelec,
+                                  np.asarray (c).shape)
                 if isinstance (s, CSFFCISolver):
-                    print ("smult=",s.smult,"ncsf=",s.transformer.ncsf)
+                    lib.logger.error (self, 'smult = %s, ncsf = %s', s.smult, s.transformer.ncsf)
                 raise (e)
             dm1s_f.append ((i, j, np.asarray(a), np.asarray(b)))
         dtype = np.result_type (float,

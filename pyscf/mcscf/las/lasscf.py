@@ -1941,9 +1941,6 @@ class LASSCFSymm (lasci.LASCISymm, LASSCFNoSymm):
             ci0 = self.ci
 
         # Initialize/overwrite mo_coeff.orbsym. Don't pass ci0 because it's not the right shape
-        lib.logger.info (self, ("LASSCF lazy hack note: lines below reflect the point-group "
-                                "symmetry of the whole molecule but not of the individual "
-                                "subspaces"))
         mo_coeff = self.mo_coeff = self.label_symmetry_(mo_coeff)
         return LASSCFNoSymm.kernel(self, mo_coeff=mo_coeff, ci0=ci0, conv_tol_grad=conv_tol_grad,
             assert_no_dupes=assert_no_dupes, verbose=verbose, _kern=_kern)
