@@ -362,7 +362,8 @@ def kernel(h1e, eri, norb, nelec, ecore=0.0, n_add=500, max_iter=80, weight='pt2
                 if prev is not None and prev.size <= n:
                     c0 = numpy.concatenate([prev,
                                             numpy.zeros(n - prev.size)])
-                ev, c_dav = _davidson_sigma(eng, n, diag_v, c0=c0)
+                ev, c_dav = _davidson_sigma(eng, n, diag_v, c0=c0,
+                                            tol=1e-5, maxiter=12)
                 U = None
             if n <= EIGH_MAX:
                 E = float(ev[0])
@@ -427,6 +428,28 @@ def kernel(h1e, eri, norb, nelec, ecore=0.0, n_add=500, max_iter=80, weight='pt2
                     libqcsel.eng_add_v(eng, ctypes.c_uint64(int(tab[out_idx[k]])))
             else:
                 raise ValueError('unknown weight %r' % (weight,))
+        if n > EIGH_MAX and converged:
+            T = int(libqcsel.eng_T(eng))
+            diag_v = numpy.array(
+                numpy.ctypeslib.as_array(libqcsel.eng_diag_ptr(eng),
+                                         shape=(T,))[:n])
+            c0 = None
+            if prev is not None and prev.size <= n:
+                c0 = numpy.concatenate([prev, numpy.zeros(n - prev.size)])
+            ev, prev = _davidson_sigma(eng, n, diag_v, c0=c0, tol=1e-9,
+                                       maxiter=200)
+            libqcsel.eng_sigma(eng, prev.ctypes.data_as(c_dblp), n)
+            sigma = numpy.ctypeslib.as_array(libqcsel.eng_sigma_ptr(eng),
+                                             shape=(T,))
+            vidx = numpy.ctypeslib.as_array(libqcsel.eng_vidx_ptr(eng),
+                                            shape=(n,))
+            isv = numpy.zeros(T, dtype=bool)
+            isv[vidx] = True
+            so = sigma[~isv]
+            den = float(ev) - numpy.ctypeslib.as_array(
+                libqcsel.eng_diag_ptr(eng), shape=(T,))[~isv]
+            pt2 = float(numpy.sum(so * so / den))
+            hist[-1]['E'] = float(ev)
         n = int(libqcsel.eng_nV(eng))
         T = int(libqcsel.eng_T(eng))
         tab = numpy.ctypeslib.as_array(libqcsel.eng_tab_ptr(eng), shape=(T,)).copy()
