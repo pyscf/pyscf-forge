@@ -150,6 +150,70 @@ def _hf_mask(hs, es, nelec):
     return best
 
 
+
+def _davidson_sigma(eng, n, diag, c0=None, tol=1e-7, maxiter=100,
+                    maxspace=20, sigma=None):
+    """Matrix-free Davidson on the engine's sigma (no dense H).
+
+    The Rayleigh-Ritz step solves the generalized problem A c = lambda S c so
+    that a slightly non-orthogonal basis cannot produce spurious eigenvalues.
+    """
+    if sigma is None:
+        sigma = numpy.ctypeslib.as_array(libqcsel.eng_sigma_ptr(eng),
+                                         shape=(eng_T_of(eng),))
+    # V is NOT the first n flat slots: gather through vidx
+    vidx = numpy.ctypeslib.as_array(libqcsel.eng_vidx_ptr(eng), shape=(n,))
+
+    def mv(v):
+        libqcsel.eng_sigma(eng, v.ctypes.data_as(c_dblp), n)
+        return sigma[vidx].copy()
+
+    if c0 is None or c0.size != n:
+        c0 = numpy.random.default_rng(0).standard_normal(n)
+    v = numpy.asarray(c0, dtype=float)
+    v = v / numpy.linalg.norm(v)
+    V = [v]
+    HV = [mv(v)]
+    ev, x = float(v @ HV[0]), v
+    for _ in range(maxiter):
+        m = len(V)
+        A = numpy.empty((m, m))
+        Sm = numpy.empty((m, m))
+        for i in range(m):
+            for j in range(i, m):
+                Sm[i, j] = Sm[j, i] = float(V[i] @ V[j])
+                A[i, j] = A[j, i] = float(V[i] @ HV[j])
+        from scipy.linalg import eigh as _eigh_g
+        w, U = _eigh_g(A, Sm)
+        ev = float(w[0])
+        coef = U[:, 0]
+        x = sum(coef[i] * V[i] for i in range(m))
+        nx = numpy.sqrt(float(x @ x))
+        x = x / nx
+        r = sum(coef[i] * HV[i] for i in range(m)) / nx - ev * x
+        if numpy.linalg.norm(r) < tol:
+            break
+        den = ev - diag
+        den[numpy.abs(den) < 1e-6] = -1e-6
+        t = r / den
+        for _pass in range(2):            # full re-orthogonalization
+            for vv in V:
+                t -= (vv @ t) * vv
+        nt = numpy.linalg.norm(t)
+        if nt < 1e-12:
+            break
+        V.append(t / nt)
+        HV.append(mv(V[-1]))
+        if len(V) > maxspace:
+            V = [x]
+            HV = [mv(x)]
+    return ev, x
+
+
+def eng_T_of(eng):
+    return int(libqcsel.eng_T(eng))
+
+
 def _conn_capacity(m):
     '''Upper bound on the connections emitted by one determinant.
 
@@ -244,7 +308,7 @@ def _add_dress_(eng, hs, es, nelec, E, sigma, diag, so, out_idx, tab, isv, n_add
         libqcsel.eng_add_v(eng, ctypes.c_uint64(int(tab[int(cand[kk])])))
 
 
-def kernel(h1e, eri, norb, nelec, ecore=0.0, n_add=50, max_iter=80, weight='pt2',
+def kernel(h1e, eri, norb, nelec, ecore=0.0, n_add=500, max_iter=80, weight='pt2',
            pt2_tol=1e-6, etol=1e-8, verbose=None):
     '''Selected CI on the given integrals.
 
@@ -285,20 +349,27 @@ def kernel(h1e, eri, norb, nelec, ecore=0.0, n_add=50, max_iter=80, weight='pt2'
             n = int(libqcsel.eng_nV(eng))
             libqcsel.eng_add_sources(eng)
             T = int(libqcsel.eng_T(eng))
-            H = numpy.zeros((n, n))
-            libqcsel.eng_build_h(eng, n, H.ctypes.data_as(c_dblp))
-            H = 0.5 * (H + H.T)
             if n <= EIGH_MAX:
+                H = numpy.zeros((n, n))
+                libqcsel.eng_build_h(eng, n, H.ctypes.data_as(c_dblp))
+                H = 0.5 * (H + H.T)
                 ev, U = numpy.linalg.eigh(H)
             else:
-                from scipy.sparse.linalg import eigsh
-                v0 = None
+                diag_v = numpy.array(
+                    numpy.ctypeslib.as_array(libqcsel.eng_diag_ptr(eng),
+                                             shape=(T,))[:n])
+                c0 = None
                 if prev is not None and prev.size <= n:
-                    v0 = numpy.concatenate([prev, numpy.zeros(n - prev.size)])
-                ev, U = eigsh(H, k=1, which='SA', v0=v0, tol=1e-10,
-                              maxiter=max(300, 20 * n))
-            E = float(ev[0])
-            c = U[:, 0].copy()
+                    c0 = numpy.concatenate([prev,
+                                            numpy.zeros(n - prev.size)])
+                ev, c_dav = _davidson_sigma(eng, n, diag_v, c0=c0)
+                U = None
+            if n <= EIGH_MAX:
+                E = float(ev[0])
+                c = U[:, 0].copy()
+            else:
+                E = float(ev)
+                c = c_dav
             prev = c
             libqcsel.eng_sigma(eng, c.ctypes.data_as(c_dblp), n)
             sigma = numpy.ctypeslib.as_array(libqcsel.eng_sigma_ptr(eng), shape=(T,))
@@ -332,9 +403,16 @@ def kernel(h1e, eri, norb, nelec, ecore=0.0, n_add=50, max_iter=80, weight='pt2'
             if weight == 'closure':
                 for k in out_idx:
                     libqcsel.eng_add_v(eng, ctypes.c_uint64(int(tab[k])))
-            elif weight == 'gain':
+            elif weight == 'gain' and U is not None:
                 _add_gain_(eng, hs, es, n, T, U, ev, E, so, out_idx, tab, vidx,
                            n_add)
+            elif weight == 'gain':
+                # no eigenvector matrix for large spaces: use the PT2 weight
+                w = so * so / numpy.maximum(numpy.abs(den), 1e-12)
+                order = numpy.argsort(-w)[:n_add]
+                for k in order:
+                    libqcsel.eng_add_v(eng,
+                                       ctypes.c_uint64(int(tab[out_idx[k]])))
             elif weight == 'dress':
                 _add_dress_(eng, hs, es, nelec, E, sigma, diag, so, out_idx, tab, isv,
                             n_add)
