@@ -39,6 +39,14 @@ enum {
 };
 
 static const size_t RDM_WORKSPACE_MAX_ELEMS = 67108864u;
+/* Default budget for compact panels and hit indices per workspace. */
+static const size_t RDM_AB_COMPACT_DEFAULT_SCRATCH_ELEMS = 524288u;
+/* Heuristic minimum dense work to amortize compact setup. */
+static const uint64_t RDM_AB_COMPACT_DEFAULT_MIN_LANES = 1048576u;
+/* Avoid compact setup for small operator sets. */
+static const uint32_t RDM_AB_COMPACT_MIN_OPS = 8u;
+/* Require at least a twofold reduction in alpha dot lanes. */
+static const uint32_t RDM_AB_COMPACT_MIN_SLOTS_PER_HIT = 2u;
 static size_t rdm_abba_t1_target_bytes = 16u * 1024u * 1024u;
 
 /*
@@ -1402,8 +1410,10 @@ static int rdm_try_compact_ab(const gas_rdm_plan_t *plan,
         uint32_t nat = a1 - a0, nhit = workspace->alpha_hit_n;
         uint32_t nb0 = gas->sector_nstr[bs->sb];
         if (nhit == 0u) return 1;
-        if (nactive < 8u || (uint64_t)nhit * 2u > (uint64_t)nactive * nat) return 0;
-        size_t limit = 524288u;
+        if (nactive < RDM_AB_COMPACT_MIN_OPS ||
+            (uint64_t)nhit * RDM_AB_COMPACT_MIN_SLOTS_PER_HIT >
+                    (uint64_t)nactive * nat) return 0;
+        size_t limit = RDM_AB_COMPACT_DEFAULT_SCRATCH_ELEMS;
         size_t index_elems = (size_t)nhit / 2u + (nhit % 2u != 0u);
         if (index_elems > limit) return 0;
         uint64_t lanes = 0;
@@ -1415,8 +1425,9 @@ static int rdm_try_compact_ab(const gas_rdm_plan_t *plan,
                 lanes = rdm_cost_add(lanes, rdm_cost_mul(
                         rdm_cost_mul((uint64_t)nactive * nat, nb0), tb->nlink));
         }
-        if (lanes < 1048576u) return 0;
+        if (lanes < RDM_AB_COMPACT_DEFAULT_MIN_LANES) return 0;
         if (rdm_op_map_reserve(workspace, (size_t)3u * nactive + 1u) != GAS_SUCCESS) return 0;
+        /* Reuse the map for uint32_t counts, offsets and cursors. */
         uint32_t *count = (uint32_t *)workspace->op_map;
         uint32_t *start = count + nactive;
         uint32_t *next = start + nactive + 1u;
@@ -1444,6 +1455,7 @@ static int rdm_try_compact_ab(const gas_rdm_plan_t *plan,
                 return 0;
         double *src_t = workspace->arena;
         double *dst_t = src_t + src_elems;
+        /* Hit indices occupy the aligned tail of the double arena. */
         uint32_t *index = (uint32_t *)(dst_t + dst_elems);
         for (uint32_t i = 0; i < nhit; i++) {
                 uint32_t op = workspace->alpha_hit[i].op_index;
