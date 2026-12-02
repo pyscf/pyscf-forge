@@ -17,7 +17,7 @@ RDM-based LASSCF: the electronic structure of each fragment is decoupled from th
 rotations, and the fragment solvers only need to return the energy and the 1- and 2-RDMs for the
 LAS Hamiltonian of their fragment. The solver can therefore be replaced by any function with that
 interface (see make_fcibox and examples/mcscf/las/40-lasscf_rdm.py). Only single-state calculations
-without point-group symmetry are supported.
+without point-group symmetry are supported, and analytical nuclear gradients are not implemented.
 
 Ref.
     J. Chem. Theory Comput. 2020, 16, 4923 (doi:10.1021/acs.jctc.0c00222); called vLASSCF there.
@@ -544,6 +544,9 @@ class LASSCFNoSymm (lasscf.LASSCFNoSymm):
     conv_tol_rdmjkde = getattr(__config__, 'mcscf_las_lasscf_rdm_LASSCF_conv_tol_rdmjkde', 1e-8)
 
     _keys = {'max_cycle_rdmjk', 'conv_tol_rdmjkddm', 'conv_tol_rdmjkde', 'casdm1frs', 'casdm2fr'}
+
+    # Not implemented: pyscf.grad.lasscf gets the active-space RDMs from the CI vectors
+    nuc_grad_method = Gradients = lib.invalid_method ('nuc_grad_method')
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)

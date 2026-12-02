@@ -26,8 +26,8 @@ The gradient is that of las.e_tot: the energy of a single-state LASSCF calculati
 state-averaged energy of a state-averaged one. The gradient of one state of a state-averaged
 calculation would require solving response equations for the state-averaging constraint, which
 is not implemented, so the state arguments of PySCF's gradient API raise NotImplementedError.
-Density fitting, frozen orbitals (las.frozen) and frozen CI vectors (las.frozen_ci) are not
-supported either.
+Density fitting, frozen orbitals (las.frozen), frozen CI vectors (las.frozen_ci) and RDM-based
+LASSCF (pyscf.mcscf.las.lasscf_rdm) are not supported either.
 
 Based on pyscf/grad/casscf.py (copied on 12/07/2019), with these modifications:
 1. Generalized Fock has nonzero i->a and u->a
@@ -58,7 +58,7 @@ def grad_elec(las_grad, mo_coeff=None, ci=None, atmlst=None, verbose=None):
     if isinstance (las, _DFLASCI) or getattr (las._scf, 'with_df', None) is not None:
         raise NotImplementedError ("LASSCF nuclear gradients with density fitting")
     if mo_coeff is None: mo_coeff = las.mo_coeff
-    #if ci is None: ci = mc.ci
+    if ci is None: ci = las.ci
     if _frozen_idx (getattr (las, 'frozen', None), mo_coeff.shape[1]) is not None:
         raise NotImplementedError
     if getattr (las, 'frozen_ci', None) is not None:
@@ -82,8 +82,8 @@ def grad_elec(las_grad, mo_coeff=None, ci=None, atmlst=None, verbose=None):
     mo_occ = mo_coeff[:,:nocc]
     mo_core = mo_coeff[:,:ncore]
     mo_cas = mo_coeff[:,ncore:nocc]
-    lasdm1 = las.make_casdm1()
-    lasdm2 = las.make_casdm2()
+    lasdm1 = las.make_casdm1(ci=ci)
+    lasdm2 = las.make_casdm2(ci=ci)
 
 # gfock = Generalized Fock, Adv. Chem. Phys., 69, 63
     dm_core = numpy.dot(mo_core, mo_core.T) * 2

@@ -87,6 +87,29 @@ class KnownValues(unittest.TestCase):
         self.assertAlmostEqual(e1, e2, 6)
         self.assertAlmostEqual(lib.fp(de1), lib.fp(de2), 6)
 
+    def test_grad_ci_kwarg(self):
+        # The ci argument of kernel is used in place of las.ci
+        mc_grad, las_grad = diatomic('H', 'H', 1.0, 'sto-3g', 2, 2)
+        las = las_grad.base
+        ci0 = las.ci
+        ci1 = [[c + 0.1 for c in ci_i] for ci_i in ci0]
+        ci1 = [[c / np.linalg.norm (c) for c in ci_i] for ci_i in ci1]
+        de0 = las_grad.kernel()
+        de1 = las_grad.kernel(ci=ci1)
+        self.assertGreater (abs (de1 - de0).max (), 1e-4)
+        las.ci = ci1
+        de1_ref = las_grad.kernel()
+        las.ci = ci0
+        self.assertAlmostEqual (abs (de1 - de1_ref).max (), 0, 12)
+
+    def test_lasscf_rdm_unsupported(self):
+        from pyscf.mcscf.las import lasscf_rdm
+        mol = gto.M (atom='H 0 0 0; H 1 0 0', basis='sto-3g', verbose=0, output='/dev/null')
+        mols.append (mol)
+        las = lasscf_rdm.LASSCF (scf.RHF (mol), (2,), (2,))
+        with self.assertRaises (NotImplementedError):
+            las.nuc_grad_method ()
+
 
 if __name__ == "__main__":
     print("Full Tests for LASSCF gradients")
