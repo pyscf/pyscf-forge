@@ -110,6 +110,8 @@ struct gas_rdm_plan {
         uint16_t *active_op;
         uint32_t *active_row;
         size_t abba_t1_target_bytes;
+        size_t ab_compact_scratch_elems;
+        uint64_t ab_compact_min_lanes;
 };
 
 static int rdm_arena_reserve(rdm_workspace_t *workspace, size_t need);
@@ -1413,7 +1415,7 @@ static int rdm_try_compact_ab(const gas_rdm_plan_t *plan,
         if (nactive < RDM_AB_COMPACT_MIN_OPS ||
             (uint64_t)nhit * RDM_AB_COMPACT_MIN_SLOTS_PER_HIT >
                     (uint64_t)nactive * nat) return 0;
-        size_t limit = RDM_AB_COMPACT_DEFAULT_SCRATCH_ELEMS;
+        size_t limit = plan->ab_compact_scratch_elems;
         size_t index_elems = (size_t)nhit / 2u + (nhit % 2u != 0u);
         if (index_elems > limit) return 0;
         uint64_t lanes = 0;
@@ -1425,7 +1427,7 @@ static int rdm_try_compact_ab(const gas_rdm_plan_t *plan,
                 lanes = rdm_cost_add(lanes, rdm_cost_mul(
                         rdm_cost_mul((uint64_t)nactive * nat, nb0), tb->nlink));
         }
-        if (lanes < RDM_AB_COMPACT_DEFAULT_MIN_LANES) return 0;
+        if (lanes < plan->ab_compact_min_lanes) return 0;
         if (rdm_op_map_reserve(workspace, (size_t)3u * nactive + 1u) != GAS_SUCCESS) return 0;
         /* Reuse the map for uint32_t counts, offsets and cursors. */
         uint32_t *count = (uint32_t *)workspace->op_map;
@@ -2355,6 +2357,8 @@ int fci_rdm_gas_plan_create(gas_rdm_plan_t **out, const gas_space_t *gas)
         if (plan == 0) return GAS_ERR_MEMORY;
         plan->gas = gas;
         plan->abba_t1_target_bytes = rdm_abba_t1_target_bytes;
+        plan->ab_compact_scratch_elems = RDM_AB_COMPACT_DEFAULT_SCRATCH_ELEMS;
+        plan->ab_compact_min_lanes = RDM_AB_COMPACT_DEFAULT_MIN_LANES;
         int status = rdm_plan_build_active_ops(plan);
         if (status != GAS_SUCCESS) {
                 fci_rdm_gas_plan_free(plan);
@@ -2365,6 +2369,18 @@ int fci_rdm_gas_plan_create(gas_rdm_plan_t **out, const gas_space_t *gas)
                 return GAS_ERR_MEMORY;
         }
         *out = plan;
+        return GAS_SUCCESS;
+}
+
+int fci_rdm_gas_plan_set_ab_compact_limits(gas_rdm_plan_t *plan,
+                                         uint64_t scratch_elems,
+                                         uint64_t min_lanes)
+{
+        if (plan == 0 || scratch_elems > SIZE_MAX / sizeof(double)) {
+                return GAS_ERR_INVALID;
+        }
+        plan->ab_compact_scratch_elems = (size_t)scratch_elems;
+        plan->ab_compact_min_lanes = min_lanes;
         return GAS_SUCCESS;
 }
 
