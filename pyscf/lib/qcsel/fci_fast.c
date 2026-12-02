@@ -1,17 +1,18 @@
-/* fci_fast.c —— selected CI 的热内核（C 版，ctypes 调用）。
+/* fci_fast.c -- hot kernel of selected CI (C version, called through ctypes).
  *
- * 与 Python 版 `fci_selected.py` 同口径的两个操作：
- *   c_hvv  : 在选定行列式集合 V 上装配 H_VV（n×n，列主序）
- *   c_sigma: H·ψ 一次；返回 V 内分量 + V 外 (mask, 值) 列表（附对角能量）
+ * Two operations with the same contract as the Python prototype:
+ *   c_hvv  : assemble H_VV on the selected determinant space V (n x n, column major)
+ *   c_sigma: one application of H*psi; returns the components inside V plus the
+ *            list of (mask, value) outside V (with diagonal energies)
  *
- * 约定（与 fci_general.spin_extend 相同）：
- *   hs[p*m+q]                     同自旋单体
- *   es[((p*m+q)*m+r)*m+s] = ⟨pq|rs⟩_phys
- *   diag = Σ h_pp + ½Σ_{p,q∈D}(⟨pq|pq⟩-⟨pq|qp⟩)
- *   single(i→a) = h_ai + Σ_{j∈D,j≠i}(⟨aj|ij⟩-⟨aj|ji⟩)
- *   double(ij→ab) = ⟨ab|ij⟩-⟨ab|ji⟩
+ * Conventions (identical to qcsel.spin_extend):
+ *   hs[p*m+q]                      same-spin one-body
+ *   es[((p*m+q)*m+r)*m+s] = <pq|rs>_phys
+ *   diag = sum h_pp + 1/2 sum_{p,q in D} (<pq|pq> - <pq|qp>)
+ *   single(i->a) = h_ai + sum_{j in D, j != i} (<aj|ij> - <aj|ji>)
+ *   double(ij->ab) = <ab|ij> - <ab|ji>
  *
- * 构造：clang -O3 -fPIC -shared -o fci_fast.dylib fci_fast.c -lm
+ * Build: clang -O3 -fPIC -shared -o fci_fast.dylib fci_fast.c -lm
  */
 #include <stdint.h>
 #include <stdlib.h>

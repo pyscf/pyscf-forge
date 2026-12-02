@@ -18,8 +18,10 @@
 from pyscf.fci import direct_spin1
 
 from pyscf import ao2mo, gto, scf
-from pyscf.qcsel import kernel, make_rdm1
+from pyscf.qcsel import kernel, make_rdm1, to_fcivec
 
+# The SCF threshold is 1e-12 because the energy below is compared with FCI in
+# the 1e-10 digits; a looser threshold makes that comparison meaningless.
 mol = gto.M(atom='O 0 0 0; H 0.757 0.587 0; H -0.757 0.587 0',
             basis='sto-3g', verbose=0)
 mf = scf.RHF(mol).run(conv_tol=1e-12)
@@ -28,9 +30,12 @@ h1e = C.T.dot(mf.get_hcore()).dot(C)
 eri = ao2mo.restore(1, ao2mo.kernel(mol, C), C.shape[1])
 
 e_ref, ci_ref = direct_spin1.kernel(h1e, eri, C.shape[1], mol.nelectron)
-e, ci = kernel(h1e, eri, C.shape[1], mol.nelectron)
+e, pt2, info = kernel(h1e, eri, C.shape[1], mol.nelectron)
 print(f'FCI   energy = {e_ref:.10f}')
-print(f'qcsel energy = {e:.10f}  (difference {e - e_ref:.1e})')
+print(f'qcsel energy = {e:.10f}  (difference {e - e_ref:.1e}, '
+      f'PT2 {pt2:.1e}, |V| = {info["V"]})')
 
+# The kernel does not return the dense CI vector; build it only when needed.
+ci = to_fcivec(info['masks'], info['coeffs'], C.shape[1], mol.nelectron)
 rdm1 = make_rdm1(ci, C.shape[1], mol.nelectron)
 print(f'1-RDM trace = {rdm1.trace():.6f}')

@@ -19,7 +19,7 @@ import numpy
 
 from pyscf import ao2mo, gto, scf
 from pyscf.fci import direct_spin1
-from pyscf.qcsel import SelectedCI, kernel, make_rdm1
+from pyscf.qcsel import SelectedCI, kernel, make_rdm1, spin_extend, to_fcivec
 
 
 def setUpModule():
@@ -42,19 +42,28 @@ def tearDownModule():
 class KnownValues(unittest.TestCase):
 
     def test_kernel(self):
-        e, ci = kernel(h1e, eri, norb, nelec)
+        e, pt2, info = kernel(h1e, eri, norb, nelec, pt2_tol=1e-10)
         self.assertAlmostEqual(e, e_ref, 8)
-        self.assertAlmostEqual(numpy.linalg.norm(ci), 1.0, 6)
-
-    def test_e_ref(self):
-        solver = SelectedCI(h1e, eri, nelec)
-        e, ci, info = solver.kernel(e_ref=e_ref, tol=1e-8)
         self.assertTrue(info['converged'])
-        self.assertAlmostEqual(e, e_ref, 8)
+        self.assertLess(abs(pt2), 1e-8)
+
+    def test_pt2(self):
+        e, pt2, info = kernel(h1e, eri, norb, nelec)
+        self.assertLessEqual(pt2, 0.0)
+        e2, pt2b, info2 = kernel(h1e, eri, norb, nelec)
+        self.assertAlmostEqual(pt2, pt2b, 12)
+
+    def test_to_fcivec(self):
+        e, pt2, info = kernel(h1e, eri, norb, nelec)
+        ci = to_fcivec(info['masks'], info['coeffs'], norb, nelec)
+        self.assertAlmostEqual(numpy.linalg.norm(ci), 1.0, 6)
+        rdm = make_rdm1(ci, norb, nelec)
+        self.assertAlmostEqual(numpy.trace(rdm), nelec, 8)
 
     def test_weights(self):
         for weight in ('pt2', 'res', 'gain'):
-            e, ci = kernel(h1e, eri, norb, nelec, weight=weight, max_iter=20)
+            e, pt2, info = kernel(h1e, eri, norb, nelec, weight=weight,
+                                  max_iter=20)
             self.assertAlmostEqual(e, e_ref, 3)
 
     def test_rdm1(self):
@@ -62,6 +71,14 @@ class KnownValues(unittest.TestCase):
         rdm_ref = direct_spin1.make_rdm1(ci_ref, norb, nelec)
         self.assertAlmostEqual(numpy.trace(rdm), nelec, 8)
         self.assertAlmostEqual(abs(rdm - rdm_ref).max(), 0.0, 8)
+
+    def test_odd_electrons(self):
+        with self.assertRaises(NotImplementedError):
+            kernel(h1e, eri, norb, nelec - 1)
+
+    def test_norb_limit(self):
+        with self.assertRaises(NotImplementedError):
+            spin_extend(numpy.zeros((33, 33)), numpy.zeros((33, 33, 33, 33)))
 
 
 if __name__ == '__main__':

@@ -23,6 +23,10 @@ and ``dress`` (PT2 with an intra-channel self-energy). With ``weight='closure'``
 every external determinant of the current space is added, i.e. the growth is
 threshold-free and the fixed point is the symmetry sector of the reference.
 
+The kernel returns the variational energy and the PT2 correction; it does not
+build the dense CI vector, which defeats the purpose of a selected CI. Call
+:func:`to_fcivec` explicitly when a dense vector is needed.
+
 Simple usage::
 
     >>> from pyscf import gto, scf, ao2mo
@@ -32,7 +36,7 @@ Simple usage::
     >>> mf = scf.RHF(mol).run()
     >>> h1e = mf.mo_coeff.T.dot(mf.get_hcore()).dot(mf.mo_coeff)
     >>> eri = ao2mo.restore(1, ao2mo.kernel(mol, mf.mo_coeff), mf.mo_coeff.shape[1])
-    >>> e, civec = kernel(h1e, eri, mf.mo_coeff.shape[1], mol.nelectron)
+    >>> e, pt2, info = kernel(h1e, eri, mf.mo_coeff.shape[1], mol.nelectron)
 '''
 
 import ctypes
@@ -68,8 +72,10 @@ libqcsel.eng_vidx_ptr.argtypes = [ctypes.c_void_p]
 libqcsel.eng_vidx_ptr.restype = c_longp
 libqcsel.eng_tab_ptr.argtypes = [ctypes.c_void_p]
 libqcsel.eng_tab_ptr.restype = c_u64p
+# The last argument of c_conn_dump is a C ``long``; declaring it as c_int
+# corrupts the stack on x86_64.
 libqcsel.c_conn_dump.argtypes = [c_u64p, c_dblp, ctypes.c_int, c_dblp, c_dblp,
-                                 ctypes.c_int, c_u64p, c_dblp, ctypes.c_int]
+                                 ctypes.c_int, c_u64p, c_dblp, ctypes.c_long]
 libqcsel.c_conn_dump.restype = ctypes.c_long
 libqcsel.c_diag_batch.argtypes = [c_u64p, ctypes.c_long, c_dblp, c_dblp,
                                   ctypes.c_int, c_dblp]
@@ -89,262 +95,26 @@ def spin_extend(h1e, eri):
     h1e = numpy.asarray(h1e)
     eri = numpy.asarray(eri)
     norb = h1e.shape[0]
+    if norb > 32:
+        raise NotImplementedError(
+            'norb > 32: the C kernel stores determinant strings in uint64')
     m = 2 * norb
     hs = numpy.zeros((m, m))
-    for p in range(m):
-        for q in range(m):
-            if p % 2 == q % 2:
-                hs[p, q] = h1e[p // 2, q // 2]
+    hs[:norb, :norb] = hs[norb:, norb:] = h1e
     es = numpy.zeros((m, m, m, m))
-    for p in range(m):
-        for q in range(m):
-            for r in range(m):
-                for s in range(m):
-                    if p % 2 == r % 2 and q % 2 == s % 2:
-                        es[p, q, r, s] = eri[p // 2, r // 2, q // 2, s // 2]
-    return hs, es
-
-
-def _popcount(x):
-    return bin(x).count('1')  # noqa: FURB161
-
-
-def _apply_one(det, p, q):
-    if not (det >> q) & 1:
-        return None, 0
-    sign = -1 if (_popcount(det & ((1 << q) - 1)) + _popcount(det & ((1 << p) - 1))) & 1 else 1
-    return det ^ (1 << q) | (1 << p), sign
-
-
-def _apply_two(det, p, q, r, s):
-    if not ((det >> s) & 1 and (det >> r) & 1):
-        return None, 0
-    if ((det >> p) & 1) or ((det >> q) & 1):
-        return None, 0
-    t = det ^ (1 << s) ^ (1 << r) | (1 << p) | (1 << q)
-    sign = -1 if (_popcount(det & ((1 << s) - 1)) + _popcount(det & ((1 << r) - 1))
-                  + _popcount(t & ((1 << p) - 1)) + _popcount(t & ((1 << q) - 1))) & 1 else 1
-    return t, sign
-
-
-class SelectedCI:
-    '''Determinant-space selected CI built on the libqcsel C kernel.'''
-
-    def __init__(self, h1e, eri, nelec, ecore=0.0):
-        self.stdout = sys.stdout
-        self.verbose = 0
-        self.hs, self.es = spin_extend(h1e, eri)
-        self.m = self.hs.shape[0]
-        self.nelec = int(nelec)
-        self.ecore = float(ecore)
-        self._diag = {}
-        self._conn = {}
-
-    def diagonal(self, det):
-        if det not in self._diag:
-            occ = [p for p in range(self.m) if (det >> p) & 1]
-            e = sum(self.hs[p, p] for p in occ)
-            e += 0.5 * sum(self.es[p, q, p, q] - self.es[p, q, q, p]
-                           for p in occ for q in occ)
-            self._diag[det] = e
-        return self._diag[det]
-
-    def hf_mask(self):
-        '''Closed-shell determinant of lowest diagonal energy.'''
-        n2 = self.nelec // 2
-        norb = self.m // 2
-        best, best_e = None, None
-        import itertools
-        for occ in itertools.combinations(range(norb), n2):
-            mask = 0
-            for i in occ:
-                mask |= (1 << (2 * i)) | (1 << (2 * i + 1))
-            e = self.diagonal(mask)
-            if best_e is None or e < best_e:
-                best, best_e = mask, e
-        return best
-
-    def _dense(self, n):
-        return n <= EIGH_MAX
-
-    def kernel(self, n_add=50, max_iter=80, weight='pt2', e_ref=None, tol=1.6e-3,
-               verbose=None):
-        '''Grow the space and return ``(energy, civec, info)``.
-
-        ``e_ref`` (electronic, including ``ecore``) enables stopping on a
-        tolerance; without it ``max_iter`` controls the run.
-        '''
-        log = logger.new_logger(self, verbose)
-        hs_p = self.hs.ctypes.data_as(c_dblp)
-        es_p = self.es.ctypes.data_as(c_dblp)
-        eng = libqcsel.eng_new(hs_p, es_p, self.m)
-        hist = []
-        try:
-            libqcsel.eng_add_v(eng, ctypes.c_uint64(self.hf_mask()))
-            prev = None
-            for it in range(max_iter):
-                n = int(libqcsel.eng_nV(eng))
-                libqcsel.eng_add_sources(eng)
-                T = int(libqcsel.eng_T(eng))
-                H = numpy.zeros((n, n))
-                libqcsel.eng_build_h(eng, n, H.ctypes.data_as(c_dblp))
-                H = 0.5 * (H + H.T)
-                if self._dense(n):
-                    ev, U = numpy.linalg.eigh(H)
-                    E = float(ev[0])
-                    c = U[:, 0].copy()
-                else:
-                    from scipy.sparse.linalg import eigsh
-                    v0 = None
-                    if prev is not None and prev.size <= n:
-                        v0 = numpy.concatenate([prev, numpy.zeros(n - prev.size)])
-                    ev, U = eigsh(H, k=1, which='SA', v0=v0, tol=1e-10,
-                                  maxiter=max(300, 20 * n))
-                    E = float(ev[0])
-                    c = U[:, 0].copy()
-                prev = c
-                libqcsel.eng_sigma(eng, c.ctypes.data_as(c_dblp), n)
-                sigma = numpy.ctypeslib.as_array(libqcsel.eng_sigma_ptr(eng), shape=(T,))
-                diag = numpy.ctypeslib.as_array(libqcsel.eng_diag_ptr(eng), shape=(T,))
-                vidx = numpy.ctypeslib.as_array(libqcsel.eng_vidx_ptr(eng), shape=(n,))
-                tab = numpy.ctypeslib.as_array(libqcsel.eng_tab_ptr(eng), shape=(T,))
-                isv = numpy.zeros(T, dtype=bool)
-                isv[vidx] = True
-                out = ~isv
-                so = sigma[out]
-                den = E - diag[out]
-                pt2 = float(numpy.sum(so * so / den))
-                out_idx = numpy.where(out)[0]
-                hist.append({'it': it, 'V': n, 'E': E, 'Ept': E + pt2})
-                log.info('iter %2d  |V|=%5d  E=%.10f  PT2=%.3e', it, n, E + self.ecore, pt2)
-                if e_ref is not None and abs(E + self.ecore - e_ref) < tol and it > 0:
-                    break
-                if out_idx.size == 0:
-                    break
-                if weight == 'closure':
-                    for k in out_idx:
-                        libqcsel.eng_add_v(eng, ctypes.c_uint64(int(tab[k])))
-                elif weight == 'gain':
-                    self._add_gain(eng, n, T, U, ev, E, so, out_idx, tab, vidx, n_add)
-                elif weight == 'dress':
-                    self._add_dress(eng, n, T, E, sigma, diag, so, out_idx, tab, isv, n_add)
-                elif weight == 'res':
-                    order = numpy.argsort(-numpy.abs(so))[:n_add]
-                    for k in order:
-                        libqcsel.eng_add_v(eng, ctypes.c_uint64(int(tab[out_idx[k]])))
-                elif weight == 'pt2':
-                    w = so * so / numpy.maximum(numpy.abs(den), 1e-12)
-                    order = numpy.argsort(-w)[:n_add]
-                    for k in order:
-                        libqcsel.eng_add_v(eng, ctypes.c_uint64(int(tab[out_idx[k]])))
-                else:
-                    raise ValueError(f'unknown weight {weight}')
-            n = int(libqcsel.eng_nV(eng))
-            T = int(libqcsel.eng_T(eng))
-            tab = numpy.ctypeslib.as_array(libqcsel.eng_tab_ptr(eng), shape=(T,)).copy()
-            vidx = numpy.ctypeslib.as_array(libqcsel.eng_vidx_ptr(eng), shape=(n,)).copy()
-            masks = tab[vidx]
-        finally:
-            libqcsel.eng_free(eng)
-
-        energy = hist[-1]['E'] + self.ecore
-        civec = self._to_civec(masks, prev)
-        info = {'V': n, 'E': energy, 'iterations': len(hist),
-                'converged': (abs(energy - e_ref) < tol) if e_ref is not None else None}
-        return energy, civec, info
-
-    def _to_civec(self, masks, coeffs):
-        from pyscf.fci import cistring
-        norb = self.m // 2
-        na = self.nelec // 2
-        nb = self.nelec - na
-        ci = numpy.zeros((cistring.num_strings(norb, na), cistring.num_strings(norb, nb)))
-        for mask, coef in zip(masks, coeffs):
-            mask = int(mask)
-            a = b = 0
-            for i in range(norb):
-                if (mask >> (2 * i)) & 1:
-                    a |= 1 << i
-                if (mask >> (2 * i + 1)) & 1:
-                    b |= 1 << i
-            ci[cistring.str2addr(norb, na, a), cistring.str2addr(norb, nb, b)] = \
-                coef * _perm_sign(mask, norb)
-        return ci
-
-    def _add_gain(self, eng, n, T, U, ev, E, so, out_idx, tab, vidx, n_add):
-        K = min(3 * n_add, out_idx.size)
-        cand = out_idx[numpy.argsort(-numpy.abs(so))[:K]]
-        pos = {int(tab[j]): i for i, j in enumerate(vidx)}
-        Hc = numpy.zeros((n, K))
-        for kk, ti in enumerate(cand):
-            mask = numpy.array([int(tab[ti])], dtype=numpy.uint64)
-            dm = numpy.empty(4096, dtype=numpy.uint64)
-            dv = numpy.empty(4096)
-            cnt = libqcsel.c_conn_dump(mask.ctypes.data_as(c_u64p),
-                                       numpy.ones(1).ctypes.data_as(c_dblp), 1,
-                                       self.hs.ctypes.data_as(c_dblp),
-                                       self.es.ctypes.data_as(c_dblp), self.m,
-                                       dm.ctypes.data_as(c_u64p),
-                                       dv.ctypes.data_as(c_dblp), 4096)
-            for mm, aa in zip(dm[:max(cnt, 0)], dv[:max(cnt, 0)]):
-                j = pos.get(int(mm))
-                if j is not None:
-                    Hc[j, kk] += float(aa)
-        dd = numpy.array([self.diagonal(int(tab[ti])) for ti in cand])
-        B = U.T @ Hc
-        gap = max(1e-8, float(ev[1] - ev[0])) if ev.size > 1 else 1.0
-        rad = numpy.abs(dd - ev[0]) + numpy.sum(B * B, axis=0) / gap + 1.0
-        lo = ev[0] - rad
-        hi = numpy.full(K, ev[0] - 1e-10)
-        for _ in range(80):
-            mid = 0.5 * (lo + hi)
-            F = dd - mid - numpy.sum(B * B / (ev[:, None] - mid), axis=0)
-            up = F > 0
-            lo = numpy.where(up, mid, lo)
-            hi = numpy.where(up, hi, mid)
-        score = 0.5 * (lo + hi) - E
-        order = numpy.argsort(score)[:n_add]
-        for kk in order:
-            libqcsel.eng_add_v(eng, ctypes.c_uint64(int(tab[int(cand[kk])])))
-
-    def _add_dress(self, eng, n, T, E, sigma, diag, so, out_idx, tab, isv, n_add):
-        hf = self.hf_mask()
-        K = min(3 * n_add, out_idx.size)
-        cand = out_idx[numpy.argsort(-numpy.abs(so))[:K]]
-        tid = {int(tab[j]): j for j in range(T)}
-        def d_of(m):
-            return bin(int(m) ^ hf).count('1') // 2  # noqa: FURB161
-        score = numpy.empty(K)
-        for kk, ti in enumerate(cand):
-            mk = int(tab[ti])
-            dm = numpy.empty(4096, dtype=numpy.uint64)
-            dv = numpy.empty(4096)
-            cnt = libqcsel.c_conn_dump(numpy.array([mk], dtype=numpy.uint64).ctypes.data_as(c_u64p),
-                                       numpy.ones(1).ctypes.data_as(c_dblp), 1,
-                                       self.hs.ctypes.data_as(c_dblp),
-                                       self.es.ctypes.data_as(c_dblp), self.m,
-                                       dm.ctypes.data_as(c_u64p),
-                                       dv.ctypes.data_as(c_dblp), 4096)
-            ssum = 0.0
-            dk = d_of(mk)
-            for mm, aa in zip(dm[:max(cnt, 0)], dv[:max(cnt, 0)]):
-                mi = int(mm)
-                if d_of(mi) != dk:
-                    continue
-                j = tid.get(mi)
-                if j is None or isv[j]:
-                    continue
-                if abs(E - diag[j]) < 1e-9:
-                    continue
-                ssum += float(aa) * float(aa) / (E - diag[j])
-            w = sigma[ti] ** 2 / max(abs(E - diag[ti] - ssum), 1e-9)
-            score[kk] = w
-        order = numpy.argsort(-score)[:n_add]
-        for kk in order:
-            libqcsel.eng_add_v(eng, ctypes.c_uint64(int(tab[int(cand[kk])])))
+    es[:norb, :norb, :norb, :norb] = es[:norb, :norb, norb:, norb:] = eri
+    es[norb:, norb:, :norb, :norb] = es[norb:, norb:, norb:, norb:] = eri
+    # spin-major to spatial-major order
+    hs = hs.reshape(2, norb, 2, norb).transpose(1, 0, 3, 2).reshape(m, m)
+    es = es.reshape(2, norb, 2, norb, 2, norb, 2, norb)
+    es = es.transpose(1, 0, 3, 2, 5, 4, 7, 6).reshape(m, m, m, m)
+    # Mulliken to Dirac order in the two-electron integrals
+    es = es.transpose(0, 2, 1, 3)
+    return numpy.ascontiguousarray(hs), numpy.ascontiguousarray(es)
 
 
 def _perm_sign(mask, norb):
+    '''Sign that maps the interleaved mask to the string (alpha, beta) order.'''
     inv = 0
     for i in range(norb):
         if (int(mask) >> (2 * i)) & 1:
@@ -352,13 +122,289 @@ def _perm_sign(mask, norb):
     return -1.0 if inv % 2 else 1.0
 
 
+def _diagonal(hs, es, m, det, cache):
+    if det not in cache:
+        occ = [p for p in range(m) if (det >> p) & 1]
+        e = sum(hs[p, p] for p in occ)
+        e += 0.5 * sum(es[p, q, p, q] - es[p, q, q, p]
+                       for p in occ for q in occ)
+        cache[det] = e
+    return cache[det]
+
+
+def _hf_mask(hs, es, nelec):
+    '''Closed-shell determinant of lowest diagonal energy.'''
+    n2 = nelec // 2
+    m = hs.shape[0]
+    norb = m // 2
+    cache = {}
+    best, best_e = None, None
+    import itertools
+    for occ in itertools.combinations(range(norb), n2):
+        mask = 0
+        for i in occ:
+            mask |= (1 << (2 * i)) | (1 << (2 * i + 1))
+        e = _diagonal(hs, es, m, mask, cache)
+        if best_e is None or e < best_e:
+            best, best_e = mask, e
+    return best
+
+
+def _conn_capacity(m):
+    '''Upper bound on the connections emitted by one determinant.
+
+    One diagonal, at most ``no * nv`` singles and at most
+    ``C(no, 2) * C(nv, 2)`` doubles (``no = nv = m // 2``).
+    '''
+    no = m // 2
+    nv = m - no
+    return 1 + no * nv + (no * (no - 1) // 2) * (nv * (nv - 1) // 2)
+
+
+def _conn_dump(hs, es, mask, cap, out_masks, out_vals):
+    '''Connections of a single determinant; raises if the buffer is too small.'''
+    m = hs.shape[0]
+    cnt = libqcsel.c_conn_dump(
+        numpy.array([int(mask)], dtype=numpy.uint64).ctypes.data_as(c_u64p),
+        numpy.ones(1).ctypes.data_as(c_dblp), 1,
+        hs.ctypes.data_as(c_dblp), es.ctypes.data_as(c_dblp), m,
+        out_masks.ctypes.data_as(c_u64p), out_vals.ctypes.data_as(c_dblp), cap)
+    if cnt < 0:
+        raise RuntimeError('c_conn_dump buffer too small (cap=%d)' % cap)
+    return cnt
+
+
+def _add_gain_(eng, hs, es, n, T, U, ev, E, so, out_idx, tab, vidx, n_add):
+    '''Grow by the exact variational gain of the bordered problem (in place).'''
+    m = hs.shape[0]
+    K = min(3 * n_add, out_idx.size)
+    cand = out_idx[numpy.argsort(-numpy.abs(so))[:K]]
+    pos = {int(tab[j]): i for i, j in enumerate(vidx)}
+    cap = _conn_capacity(m)
+    dm = numpy.empty(cap, dtype=numpy.uint64)
+    dv = numpy.empty(cap)
+    Hc = numpy.zeros((n, K))
+    for kk, ti in enumerate(cand):
+        cnt = _conn_dump(hs, es, int(tab[ti]), cap, dm, dv)
+        for mm, aa in zip(dm[:cnt], dv[:cnt]):
+            j = pos.get(int(mm))
+            if j is not None:
+                Hc[j, kk] += float(aa)
+    dd = numpy.array([_diagonal(hs, es, m, int(tab[ti]), {}) for ti in cand])
+    B = U.T @ Hc
+    gap = max(1e-8, float(ev[1] - ev[0])) if ev.size > 1 else 1.0
+    rad = numpy.abs(dd - ev[0]) + numpy.sum(B * B, axis=0) / gap + 1.0
+    lo = ev[0] - rad
+    hi = numpy.full(K, ev[0] - 1e-10)
+    for _ in range(80):
+        mid = 0.5 * (lo + hi)
+        F = dd - mid - numpy.sum(B * B / (ev[:, None] - mid), axis=0)
+        up = F > 0
+        lo = numpy.where(up, mid, lo)
+        hi = numpy.where(up, hi, mid)
+    score = 0.5 * (lo + hi) - E
+    order = numpy.argsort(score)[:n_add]
+    for kk in order:
+        libqcsel.eng_add_v(eng, ctypes.c_uint64(int(tab[int(cand[kk])])))
+
+
+def _add_dress_(eng, hs, es, nelec, E, sigma, diag, so, out_idx, tab, isv, n_add):
+    '''Grow by the PT2 weight with an intra-channel self-energy (in place).'''
+    m = hs.shape[0]
+    hf = _hf_mask(hs, es, nelec)
+    K = min(3 * n_add, out_idx.size)
+    cand = out_idx[numpy.argsort(-numpy.abs(so))[:K]]
+    tid = {int(tab[j]): j for j in range(len(tab))}
+    cap = _conn_capacity(m)
+    dm = numpy.empty(cap, dtype=numpy.uint64)
+    dv = numpy.empty(cap)
+
+    def d_of(mk):
+        return bin(int(mk) ^ hf).count('1') // 2  # noqa: FURB161
+
+    score = numpy.empty(K)
+    for kk, ti in enumerate(cand):
+        mk = int(tab[ti])
+        cnt = _conn_dump(hs, es, mk, cap, dm, dv)
+        ssum = 0.0
+        dk = d_of(mk)
+        for mm, aa in zip(dm[:cnt], dv[:cnt]):
+            mi = int(mm)
+            if d_of(mi) != dk:
+                continue
+            j = tid.get(mi)
+            if j is None or isv[j]:
+                continue
+            if abs(E - diag[j]) < 1e-9:
+                continue
+            ssum += float(aa) * float(aa) / (E - diag[j])
+        score[kk] = sigma[ti] ** 2 / max(abs(E - diag[ti] - ssum), 1e-9)
+    order = numpy.argsort(-score)[:n_add]
+    for kk in order:
+        libqcsel.eng_add_v(eng, ctypes.c_uint64(int(tab[int(cand[kk])])))
+
+
 def kernel(h1e, eri, norb, nelec, ecore=0.0, n_add=50, max_iter=80, weight='pt2',
-           e_ref=None, tol=1.6e-3, verbose=None):
-    '''Selected CI on the given integrals; returns ``(energy, civec)``.'''
-    solver = SelectedCI(h1e, eri, nelec, ecore)
-    e, civec, _ = solver.kernel(n_add=n_add, max_iter=max_iter, weight=weight,
-                                e_ref=e_ref, tol=tol, verbose=verbose)
-    return e, civec
+           pt2_tol=1e-6, etol=1e-8, verbose=None):
+    '''Selected CI on the given integrals.
+
+    Returns ``(energy, pt2, info)``.  ``pt2`` is the Epstein-Nesbet correction
+    of the last iteration (electronic, excluding ``ecore``); ``info`` holds
+    ``V``, ``iterations``, ``converged``, ``masks`` and ``coeffs`` (the last
+    eigenvector on the selected space, in the interleaved order of ``masks``).
+
+    Convergence: the growth stops when ``pt2 < pt2_tol``, or when the
+    variational energy stalls (``|E - E_prev| < etol`` for two consecutive
+    iterations), or after ``max_iter`` iterations.
+    '''
+    nelec = int(nelec)
+    if nelec % 2:
+        raise NotImplementedError(
+            'odd electron numbers are not supported by the closed-shell '
+            'reference of this driver')
+    hs, es = spin_extend(h1e, eri)
+    m = hs.shape[0]
+
+    class _Printer:
+        stdout = sys.stdout
+        verbose = 0
+
+    log = logger.new_logger(_Printer, verbose)
+    hs_p = hs.ctypes.data_as(c_dblp)
+    es_p = es.ctypes.data_as(c_dblp)
+    eng = libqcsel.eng_new(hs_p, es_p, m)
+    hist = []
+    converged = False
+    prev = None
+    prev_E = None
+    stall = 0
+    pt2 = 0.0
+    try:
+        libqcsel.eng_add_v(eng, ctypes.c_uint64(_hf_mask(hs, es, nelec)))
+        for it in range(max_iter):
+            n = int(libqcsel.eng_nV(eng))
+            libqcsel.eng_add_sources(eng)
+            T = int(libqcsel.eng_T(eng))
+            H = numpy.zeros((n, n))
+            libqcsel.eng_build_h(eng, n, H.ctypes.data_as(c_dblp))
+            H = 0.5 * (H + H.T)
+            if n <= EIGH_MAX:
+                ev, U = numpy.linalg.eigh(H)
+            else:
+                from scipy.sparse.linalg import eigsh
+                v0 = None
+                if prev is not None and prev.size <= n:
+                    v0 = numpy.concatenate([prev, numpy.zeros(n - prev.size)])
+                ev, U = eigsh(H, k=1, which='SA', v0=v0, tol=1e-10,
+                              maxiter=max(300, 20 * n))
+            E = float(ev[0])
+            c = U[:, 0].copy()
+            prev = c
+            libqcsel.eng_sigma(eng, c.ctypes.data_as(c_dblp), n)
+            sigma = numpy.ctypeslib.as_array(libqcsel.eng_sigma_ptr(eng), shape=(T,))
+            diag = numpy.ctypeslib.as_array(libqcsel.eng_diag_ptr(eng), shape=(T,))
+            vidx = numpy.ctypeslib.as_array(libqcsel.eng_vidx_ptr(eng), shape=(n,))
+            tab = numpy.ctypeslib.as_array(libqcsel.eng_tab_ptr(eng), shape=(T,))
+            isv = numpy.zeros(T, dtype=bool)
+            isv[vidx] = True
+            out = ~isv
+            so = sigma[out]
+            den = E - diag[out]
+            pt2 = float(numpy.sum(so * so / den))
+            out_idx = numpy.where(out)[0]
+            hist.append({'it': it, 'V': n, 'E': E, 'Ept': E + pt2})
+            log.info('iter %2d  |V|=%5d  E=%.10f  PT2=%.3e', it, n,
+                     E + ecore, pt2)
+            if abs(pt2) < pt2_tol:
+                converged = True
+                break
+            if prev_E is not None and abs(E - prev_E) < etol:
+                stall += 1
+                if stall >= 2:
+                    converged = True
+                    break
+            else:
+                stall = 0
+            prev_E = E
+            if out_idx.size == 0:
+                converged = True
+                break
+            if weight == 'closure':
+                for k in out_idx:
+                    libqcsel.eng_add_v(eng, ctypes.c_uint64(int(tab[k])))
+            elif weight == 'gain':
+                _add_gain_(eng, hs, es, n, T, U, ev, E, so, out_idx, tab, vidx,
+                           n_add)
+            elif weight == 'dress':
+                _add_dress_(eng, hs, es, nelec, E, sigma, diag, so, out_idx, tab, isv,
+                            n_add)
+            elif weight == 'res':
+                order = numpy.argsort(-numpy.abs(so))[:n_add]
+                for k in order:
+                    libqcsel.eng_add_v(eng, ctypes.c_uint64(int(tab[out_idx[k]])))
+            elif weight == 'pt2':
+                w = so * so / numpy.maximum(numpy.abs(den), 1e-12)
+                order = numpy.argsort(-w)[:n_add]
+                for k in order:
+                    libqcsel.eng_add_v(eng, ctypes.c_uint64(int(tab[out_idx[k]])))
+            else:
+                raise ValueError('unknown weight %r' % (weight,))
+        n = int(libqcsel.eng_nV(eng))
+        T = int(libqcsel.eng_T(eng))
+        tab = numpy.ctypeslib.as_array(libqcsel.eng_tab_ptr(eng), shape=(T,)).copy()
+        vidx = numpy.ctypeslib.as_array(libqcsel.eng_vidx_ptr(eng), shape=(n,)).copy()
+        masks = tab[vidx]
+    finally:
+        libqcsel.eng_free(eng)
+
+    energy = hist[-1]['E'] + ecore
+    info = {'V': n, 'E': energy, 'pt2': pt2, 'iterations': len(hist),
+            'converged': converged, 'masks': masks, 'coeffs': prev}
+    return energy, pt2, info
+
+
+class SelectedCI:
+    '''Selected CI on a fixed set of integrals (thin wrapper around kernel).'''
+
+    def __init__(self, h1e, eri, nelec, ecore=0.0):
+        self.stdout = sys.stdout
+        self.verbose = 0
+        self.h1e = numpy.asarray(h1e)
+        self.eri = numpy.asarray(eri)
+        self.nelec = int(nelec)
+        self.ecore = float(ecore)
+
+    def kernel(self, n_add=50, max_iter=80, weight='pt2', pt2_tol=1e-6,
+               etol=1e-8, verbose=None):
+        return kernel(self.h1e, self.eri, self.h1e.shape[0], self.nelec,
+                      ecore=self.ecore, n_add=n_add, max_iter=max_iter,
+                      weight=weight, pt2_tol=pt2_tol, etol=etol, verbose=verbose)
+
+
+def to_fcivec(masks, coeffs, norb, nelec):
+    '''Dense CI vector (alpha, beta string order) from a selected-space vector.
+
+    ``masks`` uses the interleaved spin-orbital order of the C kernel and
+    ``coeffs`` is the corresponding eigenvector.  The return value has the
+    shape and the sign convention of :func:`pyscf.fci.direct_spin1` so that it
+    can be passed to :func:`make_rdm1` or to the pyscf FCI helpers.
+    '''
+    from pyscf.fci import cistring
+    na = nelec // 2
+    nb = nelec - na
+    ci = numpy.zeros((cistring.num_strings(norb, na),
+                      cistring.num_strings(norb, nb)))
+    for mask, coef in zip(masks, coeffs):
+        mask = int(mask)
+        a = b = 0
+        for i in range(norb):
+            if (mask >> (2 * i)) & 1:
+                a |= 1 << i
+            if (mask >> (2 * i + 1)) & 1:
+                b |= 1 << i
+        ci[cistring.str2addr(norb, na, a), cistring.str2addr(norb, nb, b)] = \
+            coef * _perm_sign(mask, norb)
+    return ci
 
 
 def make_rdm1(civec, norb, nelec):
