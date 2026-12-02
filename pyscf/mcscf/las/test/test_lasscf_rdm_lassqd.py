@@ -23,8 +23,9 @@
 #      fragment's result is used. las.get_ham_eff_sub is the API that should replace this:
 #      test_get_ham_eff_sub checks that it returns the Hamiltonians that capture records. Delete
 #      test_capture once lassqd uses get_ham_eff_sub.
-#   2. "replay": with max_cycle_macro=1, max_cycle_rdmjk=0 and conv_tol_grad=0, solve each fragment
-#      exactly once, then take one orbital step and canonicalize.
+#   2. "replay": with max_cycle_macro=1, max_cycle_rdmjk=0 and conv_tol_grad=0, enter each fragment
+#      kernel exactly once, check that it receives the Hamiltonian that capture recorded, and return
+#      the stored result; las.kernel then takes one orbital step and canonicalizes.
 # lassqd also computes LAS-PDFT energies by monkeypatching the RDM makers of
 # get_mcpdft_child_class (las, ot). LAS-PDFT now works on lasscf_rdm objects directly (see
 # test_lasscf_rdm.py), so lassqd could set las.casdm1frs and las.casdm2fr instead; delete
@@ -135,10 +136,12 @@ class KnownValues (unittest.TestCase):
         las.chkfile = tempfile.NamedTemporaryFile (suffix='.chk').name
         visits = [0, 0]
         solved = [None, None]
+        hams = [None, None]
         solver = default_solver ()
         def make_kernel (ifrag):
             def kernel (norb, nelec, h0, h1s, h2):
                 visits[ifrag] += 1
+                hams[ifrag] = (h0, np.array (h1s), np.array (h2))
                 solved[ifrag] = solver.kernel (norb, nelec, h0, h1s, h2)
                 return solved[ifrag]
             return kernel
@@ -146,6 +149,14 @@ class KnownValues (unittest.TestCase):
         kernel_from_guess (las, conv_tol_grad=0)
         with self.subTest ('each fragment solved exactly once'):
             self.assertEqual (visits, [1, 1])
+        # lassqd's replay checks this to atol=1e-10
+        for ifrag, ((h0, h1s, h2), (h0_ref, h1s_ref, h2_ref)) in enumerate (zip (hams, capture ())):
+            with self.subTest ('replay gets the captured Hamiltonian', frag=ifrag):
+                self.assertEqual (h0, h0_ref)
+                self.assertEqual (h1s.shape, h1s_ref.shape)
+                self.assertEqual (h2.shape, h2_ref.shape)
+                self.assertAlmostEqual (np.abs (h1s - h1s_ref).max (), 0, 10)
+                self.assertAlmostEqual (np.abs (h2 - h2_ref).max (), 0, 10)
         with self.subTest ('not converged'):
             self.assertFalse (las.converged)
         with self.subTest ('one orbital step was taken'):
