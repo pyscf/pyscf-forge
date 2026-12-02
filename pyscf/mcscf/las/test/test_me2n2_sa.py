@@ -82,7 +82,8 @@ class KnownValues(unittest.TestCase):
             return mc.unpack_uniq_var (x[:ugg.nvar_orb]), _unpack_ci (x[ugg.nvar_orb:])
         def cas2las (y):
             yorb, yci = unpack_cas (y)
-            yci = [2 * (yc - c * c.ravel ().dot (yc.ravel ())) for c, yc in zip (ci0, yci)]
+            yci = [(yc - c * c.ravel ().dot (yc.ravel ())) / w
+                   for w, c, yc in zip (las.weights, ci0, yci)]
             yorb *= 0.5
             return ugg.pack (yorb, [yci])
         def las2cas (y):
@@ -108,9 +109,9 @@ class KnownValues(unittest.TestCase):
         hx_cas = cas2las (cas_hess (x_cas))
         self.assertAlmostEqual (lib.fp (hx_las), lib.fp (hx_cas), 8)
         # The two halves are tested separately only so that a failure shows which block of the
-        # Hessian is wrong. cas2las and las2cas encode the convention differences: the LAS
-        # orbital step is twice newton_casscf's, and the CI gradient and the CI rows of the
-        # Hessian-vector product of newton_casscf are half of those of LAS.
+        # Hessian is wrong. The LAS orbital step is twice newton_casscf's, and newton_casscf
+        # multiplies the CI gradient and the CI rows of the Hessian-vector product by the state
+        # weights, which LAS does not.
 
     def test_grad_hess_vs_newton_casscf_df (self):
         np.random.seed(1)
@@ -132,7 +133,8 @@ class KnownValues(unittest.TestCase):
             return mc_df.unpack_uniq_var (x[:ugg.nvar_orb]), _unpack_ci (x[ugg.nvar_orb:])
         def cas2las (y):
             yorb, yci = unpack_cas (y)
-            yci = [2 * (yc - c * c.ravel ().dot (yc.ravel ())) for c, yc in zip (ci0, yci)]
+            yci = [(yc - c * c.ravel ().dot (yc.ravel ())) / w
+                   for w, c, yc in zip (las.weights, ci0, yci)]
             yorb *= 0.5
             return ugg.pack (yorb, [yci])
         def las2cas (y):
@@ -158,9 +160,9 @@ class KnownValues(unittest.TestCase):
         hx_cas = cas2las (cas_hess (x_cas))
         self.assertAlmostEqual (lib.fp (hx_las), lib.fp (hx_cas), 8)
         # The two halves are tested separately only so that a failure shows which block of the
-        # Hessian is wrong. cas2las and las2cas encode the convention differences: the LAS
-        # orbital step is twice newton_casscf's, and the CI gradient and the CI rows of the
-        # Hessian-vector product of newton_casscf are half of those of LAS.
+        # Hessian is wrong. The LAS orbital step is twice newton_casscf's, and newton_casscf
+        # multiplies the CI gradient and the CI rows of the Hessian-vector product by the state
+        # weights, which LAS does not.
 
 if __name__ == "__main__":
     print("Full Tests for SA-LASSCF me2n2")

@@ -132,9 +132,7 @@ class KnownValues(unittest.TestCase):
         hx_cas = cas2las (cas_hess (x_cas))
         self.assertAlmostEqual (lib.fp (hx_las), lib.fp (hx_cas), 8)
         # The two halves are tested separately only so that a failure shows which block of the
-        # Hessian is wrong. cas2las and las2cas encode the convention differences: the LAS
-        # orbital step is twice newton_casscf's, and the CI gradient and the CI rows of the
-        # Hessian-vector product of newton_casscf are half of those of LAS.
+        # Hessian is wrong. The LAS orbital step is twice newton_casscf's; otherwise the two agree.
 
     def test_grad_hess_vs_newton_casscf_df (self):
         np.random.seed(1)
@@ -185,9 +183,7 @@ class KnownValues(unittest.TestCase):
         self.assertAlmostEqual (lib.fp (hx_las[:ugg.nvar_orb]), lib.fp (hx_cas[:ugg.nvar_orb]), 8)
         self.assertAlmostEqual (lib.fp (hx_las[ugg.nvar_orb:]), lib.fp (hx_cas[ugg.nvar_orb:]), 8)
         # The two halves are tested separately only so that a failure shows which block of the
-        # Hessian is wrong. cas2las and las2cas encode the convention differences: the LAS
-        # orbital step is twice newton_casscf's, and the CI gradient and the CI rows of the
-        # Hessian-vector product of newton_casscf are half of those of LAS.
+        # Hessian is wrong. The LAS orbital step is twice newton_casscf's; otherwise the two agree.
 
 if __name__ == "__main__":
     print("Full Tests for LASSCF me2n2")

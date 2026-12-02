@@ -732,6 +732,14 @@ class LASSCF_HessianOperator (sparse_linalg.LinearOperator):
         linkstr[l] : list (length = nfrags) of lists (length = nroots)
             PySCF FCI module linkstr and linkstrl arrays, for accelerating CI manipulation
     '''
+    # TODO: with more than one state, this operator is not symmetric, but kernel solves for the
+    # step with scipy's conjugate gradient, which assumes a symmetric operator. The orbital rows
+    # are derivatives of the state-averaged energy, but the CI rows (of get_grad and _matvec) are
+    # not multiplied by the state weights, as they are in newton_casscf. So this operator is
+    # diag (1, 1/weights) times a symmetric Hessian. Since get_grad is scaled the same way, the
+    # Newton step and the converged result are unaffected: this concerns only how efficiently
+    # the microcycles converge. Fix by weighting the CI rows (and the convergence thresholds that
+    # use the CI gradient) or by symmetrizing through the preconditioner.
 
     def __init__(self, las, ugg, mo_coeff=None, ci=None, casdm1frs=None,
             casdm2fr=None, ncore=None, ncas_sub=None, nelecas_sub=None,
@@ -1294,7 +1302,9 @@ class LASSCF_HessianOperator (sparse_linalg.LinearOperator):
             ci2 : list (length = nfrags) of lists (length = nroots) of ndarrays
                 Contains unpacked CI sector of partial Hessian-vector product
         '''
-        # IMPORTANT: this disagrees with PySCF, but I still think it's right and PySCF is wrong
+        # With one state, the Hessian-vector product agrees with newton_casscf (test_me2n2.py). With
+        # several, newton_casscf multiplies the CI rows by the state weights and LAS does not
+        # (test_me2n2_sa.py).
         ci1HmEci0 = [[c.dot (Hci) for c, Hci in zip (cr, Hcir)]
                      for cr, Hcir in zip (ci1, self.hci0)]
         s01 = [[c1.dot (c0) for c1,c0 in zip (c1r, c0r)] for c1r, c0r in zip (ci1, self.ci)]
