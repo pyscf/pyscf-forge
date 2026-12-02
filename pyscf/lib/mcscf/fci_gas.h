@@ -284,6 +284,11 @@ void fci_rdm_gas_set_abba_t1_bytes(uint64_t bytes);
  * host threads.  Changing omp_get_max_threads() between calls is supported.
  */
 int fci_rdm_gas_plan_create(gas_rdm_plan_t **out, const gas_space_t *gas);
+/* Set compact scratch (double slots) and minimum dense work before execution;
+ * do not modify a plan concurrently with execution. */
+int fci_rdm_gas_plan_set_ab_compact_limits(gas_rdm_plan_t *plan,
+                                         uint64_t scratch_elems,
+                                         uint64_t min_lanes);
 int fci_rdm_gas_plan_make_rdm1s(gas_rdm_plan_t *plan,
                                 const double *bra, const double *ket,
                                 double *dm1a, double *dm1b);
