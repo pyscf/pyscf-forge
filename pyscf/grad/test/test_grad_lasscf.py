@@ -87,6 +87,20 @@ class KnownValues(unittest.TestCase):
         self.assertAlmostEqual(e1, e2, 6)
         self.assertAlmostEqual(lib.fp(de1), lib.fp(de2), 6)
 
+    def test_grad_x2c(self):
+        # LAS gradients get the h1e derivatives from the mean field, as do CASSCF gradients
+        mol = gto.M (atom='H 0 0 0; F 0 0 1.1', basis='sto-3g', verbose=0, output='/dev/null')
+        mols.append (mol)
+        mf = scf.RHF (mol).x2c ().run ()
+        mc = mcscf.CASSCF (mf, 2, 2).set (conv_tol=1e-10).run ()
+        las = LASSCF (mf, (2,), (2,), spin_sub=(1,)).set (conv_tol_grad=1e-7)
+        las.kernel (las.sort_mo ([5,6], mf.mo_coeff))
+        de_cas = mc.nuc_grad_method ().kernel ()
+        de_las = las.nuc_grad_method ().kernel ()
+        self.assertAlmostEqual (abs (de_las - de_cas).max (), 0, 6)
+        de_nr = mcscf.CASSCF (scf.RHF (mol).run (), 2, 2).run ().nuc_grad_method ().kernel ()
+        self.assertGreater (abs (de_cas - de_nr).max (), 1e-5) # X2C is not a no-op here
+
     def test_grad_ci_kwarg(self):
         # The ci argument of kernel is used in place of las.ci
         mc_grad, las_grad = diatomic('H', 'H', 1.0, 'sto-3g', 2, 2)

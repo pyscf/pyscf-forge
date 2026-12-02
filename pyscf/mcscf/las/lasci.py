@@ -1272,7 +1272,8 @@ class LASCINoSymm (casci.CASCI):
     state_average_mix = lib.invalid_method ('state_average_mix')
     state_average_mix_ = lib.invalid_method ('state_average_mix_')
     # Not yet implemented, because a meaningful workflow needs localize_init_guess at each new
-    # Hamiltonian or geometry. LASSCFNoSymm overrides nuc_grad_method and as_scanner.
+    # Hamiltonian or geometry. LASSCFNoSymm overrides nuc_grad_method and as_scanner. For X2C,
+    # use an X2C mean field instead (see examples/mcscf/las/22-x2c.py).
     x2c = x2c1e = sfx2c1e = lib.invalid_method ('x2c')
     nuc_grad_method = Gradients = lib.invalid_method ('nuc_grad_method')
     as_scanner = lib.invalid_method ('as_scanner')

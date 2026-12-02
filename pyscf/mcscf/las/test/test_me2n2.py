@@ -66,6 +66,15 @@ class KnownValues(unittest.TestCase):
         self.assertTrue (las.converged)
         self.assertAlmostEqual (las.e_tot, mc_df.e_tot, 6)
 
+    def test_energy_x2c (self):
+        # LAS gets h1e from mf.get_hcore, so an X2C mean field is all that X2C LASSCF needs
+        mf_x2c = scf.RHF (mol).x2c ().run ()
+        mc_x2c = mcscf.CASSCF (mf_x2c, 4, 4).run ()
+        las = LASSCF (mf_x2c, (4,), (4,), spin_sub=(1,)).set (conv_tol_grad=1e-5).run ()
+        self.assertTrue (las.converged)
+        self.assertAlmostEqual (las.e_tot, mc_x2c.e_tot, 6)
+        self.assertGreater (abs (las.e_tot - mc.e_tot), 1e-2) # X2C is not a no-op here
+
     def test_energy_hs (self):
         las = LASSCF (mf_hs, (4,), ((4,0),), spin_sub=(5,)).set (conv_tol_grad=1e-5).run ()
         self.assertTrue (las.converged)
