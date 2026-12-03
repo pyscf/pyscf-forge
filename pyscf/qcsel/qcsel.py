@@ -234,7 +234,7 @@ def _conn_dump(hs, es, mask, cap, out_masks, out_vals):
         hs.ctypes.data_as(c_dblp), es.ctypes.data_as(c_dblp), m,
         out_masks.ctypes.data_as(c_u64p), out_vals.ctypes.data_as(c_dblp), cap)
     if cnt < 0:
-        raise RuntimeError('c_conn_dump buffer too small (cap=%d)' % cap)
+        raise RuntimeError(f'c_conn_dump buffer too small (cap={cap})')
     return cnt
 
 
@@ -427,7 +427,7 @@ def kernel(h1e, eri, norb, nelec, ecore=0.0, n_add=500, max_iter=80, weight='pt2
                 for k in order:
                     libqcsel.eng_add_v(eng, ctypes.c_uint64(int(tab[out_idx[k]])))
             else:
-                raise ValueError('unknown weight %r' % (weight,))
+                raise ValueError(f'unknown weight {weight!r}')
         if n > EIGH_MAX and converged:
             T = int(libqcsel.eng_T(eng))
             diag_v = numpy.array(
