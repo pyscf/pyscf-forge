@@ -27,8 +27,9 @@ from pyscf.xppcm import Rahm, get_cavity_volume, get_e_rep
 radii = Rahm * 0.90
 z = 0.30          # barrier height (Hartree)
 p_gpa = 10.0      # external pressure (GPa)
-# These values are for demonstration only. Really, z and p_gpa should be derived from the cavity volume
-# with get_z and calculate_analytical_pressure, see 01-pressure_from_volume_scan.py. Therefore one would
+# These values are for demonstration only. Really, z should be derived from the
+# cavity scaling factor with get_scaling_factor and get_z, and p_gpa with
+# calculate_analytical_pressure, see 01-pressure_from_volume_scan.py. Therefore one would
 # need an outer loop to converge on the pressure/geometry, see 04-xppcm_geometry_optimisation.py.
 
 mol = gto.M(atom="""
