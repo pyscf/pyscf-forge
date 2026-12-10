@@ -29,6 +29,7 @@ XP-PCM (eXtreme-Pressure Polarizable Continuum Model) for PySCF.
 #     XPCav reference (MP2, CISD, CCSD, CASCI, CASSCF, TDDFT) include the XPCav terms
 #   - Built via factory functions ks.XP(...) and ks.XPCav(...), which wrap standard SCF objects
 # get_e_rep: Pauli repulsion energy of an SCF-with-XP or post-HF object
+# get_scaling_factor: scale the cavity volume with the compression factor f with fixed geometry
 # get_z0, get_z, get_eps: helpers for calculating XP-PCM parameters from solvent properties
 # calculate_fitted_pressure: fit E(V) to an equation of state and compute pressure
 # calculate_numerical_pressure: compute pressure by numerical differentiation of E(V)
@@ -45,7 +46,7 @@ from pyscf.data.radii import VDW
 from pyscf.dft.gen_grid import MakeAngularGrid, LEBEDEV_ORDER, _default_ang, _default_rad, get_partition
 from pyscf.solvent.pcm import switch_h
 from .pcm_derivatives import get_pcm_obj, pol_derivatives
-from .analytical_cavity import union_of_spheres_volume
+from .analytical_cavity import union_of_spheres, union_of_spheres_volume
 from .radii import RAHM
 
 # AU pressure conversion factor: 1 Eh/Bohr^3 = 29421.015798 GPa
@@ -83,21 +84,53 @@ def get_z0(solvent_num_valence_elec, solvent_density, solvent_molar_mass):
     # parametrisation that maps it onto the barrier height z0 (Hartree).
     return (solvent_num_valence_elec * solvent_density / solvent_molar_mass) * 0.063
 
-def get_z(volume, volume_0, z0, eta=6):
+def get_scaling_factor(mol, f_0, f, radii_table):
     """
-    Calculate the barrier height z at a given cavity volume.
+    Cavity scaling factor s(f) = (V_c(f) / V_c(f_0))^(1/3).
 
-    z = z0 * s^-(3 + eta) with s = (V_c / V_c^0)^(1/3), i.e. eq 9 of
-    Cammi, Chen & Rahm (2018): z = z0 * (V_c / V_c^0)^(-(3 + eta)/3).
+    Both cavities are built on the same reference geometry (normally the
+    vacuum structure) with the ambient radii multiplied by f and by f_0, so s
+    is a function of f alone: it measures the compression of the medium.
 
     Parameters
     ----------
-    volume : float or array
-        Cavity volume at the current compression (Bohr^3, atomic units).
-    volume_0 : float
-        Reference (ambient-pressure) cavity volume (Bohr^3, atomic units).
+    mol : gto.Mole
+        Reference geometry on which the medium state is defined.
+    f_0 : float
+        Radii scaling factor at ambient pressure.
+    f : float or array
+        Radii scaling factor(s) of the compressed cavity.
+    radii_table : array
+        Ambient (unscaled) cavity radii in Bohr, indexed by nuclear charge.
+
+    Returns
+    -------
+    float or array
+        Scaling factor s, with the shape of f.
+    """
+    radii_arr = _get_cavity_radii(mol, radii_table)
+    coords = mol.atom_coords()
+    volume_0 = union_of_spheres_volume(coords, radii_arr * f_0)
+    f = np.asarray(f, dtype=float)
+    volumes = np.array([union_of_spheres_volume(coords, radii_arr * fi)
+                        for fi in f.ravel()]).reshape(f.shape)
+    s = (volumes / volume_0) ** (1.0 / 3.0)
+    return float(s) if f.ndim == 0 else s
+
+def get_z(s, z0, eta=6):
+    """
+    Barrier height z at cavity scaling factor s.
+
+    z = z0 * s^-(3 + eta) with s = (V_c / V_c^0)^(1/3) from
+    get_scaling_factor, i.e. eq 9 of Cammi, Chen & Rahm (2018):
+    z = z0 * (V_c / V_c^0)^(-(3 + eta)/3).
+
+    Parameters
+    ----------
+    s : float or array
+        Cavity scaling factor from get_scaling_factor.
     z0 : float
-        Barrier height at volume_0.
+        Barrier height at s = 1 (ambient pressure).
     eta : int, default 6
         Repulsive exponent.
 
@@ -106,20 +139,21 @@ def get_z(volume, volume_0, z0, eta=6):
     float or array
         Barrier height in Hartree.
     """
-    return z0 * _get_scaling_factor(volume, volume_0) ** -(3 + eta)
+    return z0 * s ** -(3 + eta)
 
-def get_eps(volume, volume_0, eps_0):
+def get_eps(s, eps_0):
     """
-    Calculate the dielectric constant at a given cavity volume.
+    Dielectric constant at cavity scaling factor s.
+
+    eps = 1 + (eps_0 - 1) * s^-3 with s from get_scaling_factor: the number
+    density of the medium scales as s^-3 and (eps - 1) with it.
 
     Parameters
     ----------
-    volume : float or array
-        Cavity volume at the current compression (Bohr^3, atomic units).
-    volume_0 : float
-        Reference (ambient-pressure) cavity volume (Bohr^3, atomic units).
+    s : float or array
+        Cavity scaling factor from get_scaling_factor.
     eps_0 : float
-        Dielectric constant at volume_0 (ambient value of the medium at the
+        Dielectric constant at s = 1 (ambient value of the medium at the
         working temperature).
 
     Returns
@@ -127,7 +161,7 @@ def get_eps(volume, volume_0, eps_0):
     float or array
         Dielectric constant.
     """
-    return 1 + (eps_0 - 1) * _get_scaling_factor(volume, volume_0) ** -3
+    return 1 + (eps_0 - 1) * s ** -3
 
 def calculate_fitted_pressure(energies, volumes):
     """
@@ -205,7 +239,8 @@ def calculate_numerical_pressure(energies, volumes):
     return -pressure
 
 def calculate_analytical_pressure(method_obj, volume_cavity, eta=6, lebedev_order=89,
-                                  polarisation=True, return_terms=False, dm=None):
+                                  polarisation=True, return_terms=False, dm=None,
+                                  mol_ref=None):
     """
     Calculate pressure from the XP-PCM SCF analytical expression.
     Cammi, R., Chen, B. & Rahm, M.,
@@ -240,6 +275,10 @@ def calculate_analytical_pressure(method_obj, volume_cavity, eta=6, lebedev_orde
         AO density matrix, (nao, nao) or (2, nao, nao), used instead of the one
         from method_obj: e.g. a relaxed post-HF density, or the density of an
         fci.FCI solver (then pass the XP SCF object as method_obj).
+    mol_ref : gto.Mole, optional
+        Reference geometry on which get_scaling_factor defined z and eps, with
+        the same atoms in the same order as method_obj.mol. Default None takes
+        the geometry of method_obj to be the reference one.
 
     Notes
     -----
@@ -264,6 +303,17 @@ def calculate_analytical_pressure(method_obj, volume_cavity, eta=6, lebedev_orde
     z = xp.z
     radii_table = xp.radii_table
     mol = method_obj.mol
+    radii_arr = _get_cavity_radii(mol, radii_table)
+
+    # z and eps follow s(f) of the reference cavity
+    dlnvc_dlnf = None   # exact dln V_c/dln f of the current cavity, formed when needed
+    r_ref = 1.0
+    if mol_ref is not None:
+        if not np.array_equal(mol_ref.atom_charges(), mol.atom_charges()):
+            raise ValueError(
+                "mol_ref must have the same atoms as method_obj.mol, in the same order.")
+        dlnvc_dlnf = _cavity_log_derivative(mol.atom_coords(), radii_arr)
+        r_ref = _cavity_log_derivative(mol_ref.atom_coords(), radii_arr) / dlnvc_dlnf
 
     if dm is not None:
         dm_tot = _as_total_dm(dm)
@@ -274,7 +324,7 @@ def calculate_analytical_pressure(method_obj, volume_cavity, eta=6, lebedev_orde
 
     # Term 1: Repulsive energy contribution
     e_rep = xp.get_e_rep(dm_tot, mol=mol)
-    term1 = ((3.0 + eta) / (3.0 * volume_cavity)) * e_rep
+    term1 = r_ref * ((3.0 + eta) / (3.0 * volume_cavity)) * e_rep
 
     # Term 2: Surface electron density contribution
     surface_data = _get_cavity_surface_grid(
@@ -305,19 +355,17 @@ def calculate_analytical_pressure(method_obj, volume_cavity, eta=6, lebedev_orde
     else:
         term2 = 0.0
 
-    # dV_c/dlnf = 4 pi sum_A R_A^3 sum_l w_l: the volume derivative with respect to a
-    # relative scaling of the current radii (article: dV_c/df = 4 pi f^2 sum r_A^3 w_l,
-    # i.e. this divided by f). The polarisation derivatives use the same convention.
-    dvc_dlnf = 4.0 * np.pi * denominator_surfint
-
     # Terms 3 and 4: PCM polarisation contributions
     term3 = term4 = 0.0
     pcmobj = get_pcm_obj(method_obj)
     if pcmobj is not None:
         # polarisation=False is an explicit opt-out, so it passes without comment
         if polarisation:
+            if dlnvc_dlnf is None:
+                dlnvc_dlnf = _cavity_log_derivative(mol.atom_coords(), radii_arr)
             term3, term4 = _polarisation_pressure_terms(
-                pcmobj, dm_tot, volume_cavity, dvc_dlnf)
+                pcmobj, dm_tot, volume_cavity, dlnvc_dlnf * volume_cavity)
+            term4 *= r_ref      # eps follows s of the reference cavity like z
     else:
         # A non-PCM solvent model (ddCOSMO, ddPCM) may be attached, on the
         # object itself or (post-HF) on the underlying SCF object; no
@@ -435,24 +483,6 @@ def get_e_rep(method_obj, dm=None, mol=None):
 #  Internal helpers
 # ---------------------------------------------------------------------------
 
-def _get_scaling_factor(volume, volume_0):
-    """
-    Effective cavity scaling factor s = (V_c / V_c^0)^(1/3).
-
-    Parameters
-    ----------
-    volume : float or array
-        Cavity volume at the current compression (Bohr^3, atomic units).
-    volume_0 : float
-        Reference (ambient-pressure) cavity volume (Bohr^3, atomic units).
-
-    Returns
-    -------
-    float or array
-        Scaling factor s.
-    """
-    return (np.asarray(volume, dtype=float) / volume_0) ** (1.0 / 3.0)
-
 def _as_total_dm(dm):
     """
     Collapse a density matrix to the total (alpha+beta) AO density.
@@ -467,6 +497,28 @@ def _as_total_dm(dm):
     """
     dm = np.asarray(dm)
     return dm[0] + dm[1] if dm.ndim == 3 else dm
+
+def _cavity_log_derivative(coords, radii_arr):
+    """
+    dln V_c/dln f, the logarithmic derivative of the cavity volume with
+    respect to a common scaling f of all radii, from the exact exposed areas
+    S_i of the spheres: dV_c/df = sum_i R_i^0 S_i (eq. 13 of Cammi, Chen &
+    Rahm 2018), so dln V_c/dln f = sum_i R_i S_i / V_c with R_i = f R_i^0.
+
+    Parameters
+    ----------
+    coords : array, shape (natm, 3)
+        Sphere centres (Bohr).
+    radii_arr : array, shape (natm,)
+        Sphere radii (Bohr).
+
+    Returns
+    -------
+    float
+        dln V_c/dln f; 3 for a single sphere.
+    """
+    volume, areas = union_of_spheres(coords, radii_arr)
+    return float(np.dot(radii_arr, areas) / volume)
 
 def _get_cavity_radii(mol, radii_table):
     """
@@ -686,10 +738,11 @@ def _polarisation_pressure_terms(pcmobj, dm_tot, volume_cavity, dvc_dlnf):
     """
     The two polarisation pressure contributions in Eh/Bohr^3 (not yet in GPa).
 
-    ``dvc_dlnf`` is the exact dV_c/dlnf from the cavity surface grid, the
-    derivative with respect to a relative scaling of the current radii.
-    pol_derivatives returns dG_pol/dlnf in the same convention, so the ratio
-    is dG_pol/dV_c regardless of the absolute scaling factor f.
+    ``dvc_dlnf`` is dV_c/dlnf of the current cavity, the volume derivative
+    with respect to a relative scaling of its radii, from the exact exposed
+    areas (eq. 13 of Cammi, Chen & Rahm 2018). pol_derivatives returns
+    dG_pol/dlnf in the same convention, so the ratio is dG_pol/dV_c
+    regardless of the absolute scaling factor f.
 
     Returns
     -------

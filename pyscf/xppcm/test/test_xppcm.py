@@ -19,7 +19,7 @@ import numpy as np
 from pyscf import gto, scf, cc, mcscf
 from pyscf.solvent import pcm
 from pyscf import xppcm
-from pyscf.xppcm import (Rahm, get_z0, get_z, get_eps, get_cavity_volume,
+from pyscf.xppcm import (Rahm, get_scaling_factor, get_z0, get_z, get_eps, get_cavity_volume,
                          get_cavity_volume_atom, calculate_analytical_pressure,
                          get_e_rep)
 from pyscf.xppcm.xppcm import EH_BOHR3_TO_GPA
@@ -33,27 +33,27 @@ F_0 = 1.30
 
 
 def setUpModule():
-    global mol_be, mol_h2, volume_0
+    global mol_be, mol_h2
     mol_be = gto.M(atom='Be 0 0 0', basis='cc-pvdz', verbose=0)
     mol_h2 = gto.M(atom='H 0 0 0; H 0 0 0.74', basis='cc-pvdz', verbose=0)
-    volume_0 = get_cavity_volume_atom(mol_be, Rahm * F_0)
 
 
 def tearDownModule():
-    global mol_be, mol_h2, volume_0
-    del mol_be, mol_h2, volume_0
+    global mol_be, mol_h2
+    del mol_be, mol_h2
 
 
 def be_xp(f, with_pcm=False, conv_tol=1e-11):
     '''RHF with XP (and optionally IEF-PCM) for Be at cavity scaling f.'''
     radii = Rahm * f
     vc = get_cavity_volume_atom(mol_be, radii)
-    z = get_z(vc, volume_0, Z0)
+    s = get_scaling_factor(mol_be, F_0, f, Rahm)
+    z = get_z(s, Z0)
     mf = scf.RHF(mol_be).XP(z=z, radii_table=radii)
     if with_pcm:
         mf = mf.PCM()
         mf.with_solvent.method = 'IEF-PCM'
-        mf.with_solvent.eps = get_eps(vc, volume_0, EPS_0)
+        mf.with_solvent.eps = get_eps(s, EPS_0)
         mf.with_solvent.radii_table = radii
     mf.conv_tol = conv_tol
     mf.kernel()
@@ -90,11 +90,17 @@ class KnownValues(unittest.TestCase):
                                get_cavity_volume_atom(mol_be, radii), 9)
 
     def test_z_and_eps_scaling(self):
-        self.assertAlmostEqual(get_z(volume_0, volume_0, Z0), Z0, 12)
-        self.assertAlmostEqual(get_eps(volume_0, volume_0, EPS_0), EPS_0, 12)
-        # s = (V/V0)^(1/3) = 1/2:  z = z0 s^-(3+eta),  eps - 1 = (eps0 - 1) s^-3
-        self.assertAlmostEqual(get_z(volume_0 / 8, volume_0, Z0, eta=6), Z0 * 2**9, 10)
-        self.assertAlmostEqual(get_eps(volume_0 / 8, volume_0, EPS_0), 1 + (EPS_0 - 1) * 8, 10)
+        self.assertAlmostEqual(get_z(1.0, Z0), Z0, 12)
+        self.assertAlmostEqual(get_eps(1.0, EPS_0), EPS_0, 12)
+        # s = 1/2:  z = z0 s^-(3+eta),  eps - 1 = (eps0 - 1) s^-3
+        self.assertAlmostEqual(get_z(0.5, Z0, eta=6), Z0 * 2**9, 10)
+        self.assertAlmostEqual(get_eps(0.5, EPS_0), 1 + (EPS_0 - 1) * 8, 10)
+        # s = (V_c(f) / V_c(f_0))^(1/3) on one geometry; f / f_0 for a single sphere
+        self.assertAlmostEqual(get_scaling_factor(mol_be, F_0, F_0 / 2, Rahm), 0.5, 12)
+        s = get_scaling_factor(mol_h2, F_0, np.array([F_0, 0.9]), Rahm)
+        self.assertAlmostEqual(s[0], 1.0, 12)
+        self.assertAlmostEqual(s[1]**3, get_cavity_volume(mol_h2, Rahm * 0.9)
+                               / get_cavity_volume(mol_h2, Rahm * F_0), 12)
 
     def test_xp_scf_energy(self):
         mf_vac = scf.RHF(mol_be).run(conv_tol=1e-11)
