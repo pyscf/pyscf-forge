@@ -19,15 +19,16 @@
 # _eig_inactive_virtual, every macrocycle mixed frozen inactive/virtual orbitals with unfrozen
 # ones, giving energies ~1e-7 (frozen 1s cores) to ~1e-3 (frozen virtuals) below CASSCF.)
 
+import os
 import unittest
 import numpy as np
-from pyscf import scf, mcscf
-from me2n2_struct import structure as struct
+from pyscf import gto, scf, mcscf
 from pyscf.mcscf.las.lasscf import LASSCF
+topdir = os.path.dirname (os.path.abspath (__file__))
 
 def setUpModule():
     global mol, mf
-    mol = struct (3.0, '6-31g')
+    mol = gto.Mole (atom=os.path.join (topdir, 'me2n2.xyz'), basis='6-31g')
     mol.output = '/dev/null'
     mol.verbose = 0
     mol.build ()

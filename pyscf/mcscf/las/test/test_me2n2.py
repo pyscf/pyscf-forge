@@ -13,19 +13,20 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import os
 import copy
 import unittest
 import tempfile
 import numpy as np
 from pyscf import lib, gto, scf, dft, fci, mcscf, df
 from pyscf.mcscf import newton_casscf
-from me2n2_struct import structure as struct
 from pyscf.mcscf.las.lasscf import LASSCF
+topdir = os.path.dirname (os.path.abspath (__file__))
 
 def setUpModule():
     global mol, mf, mf_df, mc, mc_df, mol_hs, mf_hs, mf_hs_df
     r_nn = 3.0
-    mol = struct (3.0, '6-31g')
+    mol = gto.Mole (atom=os.path.join (topdir, 'me2n2.xyz'), basis='6-31g')
     mol.output = '/dev/null'
     mol.verbose = 0
     mol.build ()

@@ -3,10 +3,37 @@
 '''
 Save a LASSCF calculation to a chkfile, and load it again, e.g. to restart it.
 
-At the end of the kernel, LASSCF writes its configuration (ncas_sub, nelecas_sub, ...), its state
-list (weights, charges, spins, smults, wfnsyms), and its results (energies, orbitals and CI
-vectors) to mc.chkfile, under the key 'las'. By default, mc.chkfile is the chkfile of the SCF
-object. load_chk_ reads all of that back into a LAS object.
+LASSCF writes to mc.chkfile (by default, the chkfile of the SCF object) at the end of the kernel
+and also after every macrocycle. The molecule is stored under /mol, and everything else under the
+group /las:
+
+    Configuration:
+        ncas, nelecas, ncore     : as in CASSCF
+        ncas_sub, nelecas_sub    : the active orbitals and electrons of each fragment
+    State list (one row per state, one column per fragment, as set by state_average_):
+        weights                  : shape (nroots,)
+        charges, spins, smults, wfnsyms : shape (nroots, nfrags)
+    Results:
+        e_tot                    : weighted average of e_states
+        e_states                 : shape (nroots,)
+        states_converged         : shape (nroots,); mc.converged is all (states_converged)
+        mo_coeff                 : shape (nao, nmo)
+        mo_coeff_orbsym          : only if mo_coeff carries orbsym (point-group symmetry)
+        ci/<ifrag>/<iroot>       : the CI vector of fragment ifrag in state iroot
+        frags_orbs/<ifrag>       : only if mc.frags_orbs has been set by the user
+
+load_chk_ reads all of these back into a LAS object, calling state_average_ with the stored state
+list. The following attributes are NOT stored, and keep the values of a newly-created object
+after load_chk_ until the next kernel call:
+    e_cas, mo_energy         : None
+    e_lexc                   : zeros (local excitation energies; only meaningful for LASCI with
+                               lroots > 1)
+    frozen, conv_tol_grad, max_cycle_macro, ... : any input settings other than those listed
+                               above, which must be set again by hand
+
+After a macrocycle (i.e., if the calculation is interrupted), mo_coeff and ci are those of that
+macrocycle, but e_tot, e_states and states_converged are left over from before the kernel call.
+Calling kernel after load_chk_ updates all of them.
 '''
 
 from pyscf import gto, scf, lib

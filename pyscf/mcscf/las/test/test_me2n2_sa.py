@@ -13,20 +13,21 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import os
 import copy
 import unittest
 import numpy as np
 from pyscf import lib, gto, scf, dft, fci, mcscf, df
 from pyscf.mcscf import newton_casscf
 from pyscf.mcscf.addons import state_average_mix
-from me2n2_struct import structure as struct
 from pyscf.mcscf.las.lasscf import LASSCF
 from pyscf.csf_fci import csf_solver
+topdir = os.path.dirname (os.path.abspath (__file__))
 
 def setUpModule():
     global mol, mf, mf_df, mc, mc_df
     r_nn = 3.0
-    mol = struct (3.0, '6-31g')
+    mol = gto.Mole (atom=os.path.join (topdir, 'me2n2.xyz'), basis='6-31g')
     mol.output = '/dev/null'
     mol.verbose = lib.logger.DEBUG
     mol.build ()
