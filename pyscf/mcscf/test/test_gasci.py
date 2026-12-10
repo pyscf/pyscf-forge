@@ -18,6 +18,7 @@
 
 """Tests for GAS restriction handling, the GAS FCI solver, and GASCI."""
 
+import ctypes
 import io
 import unittest
 from unittest import mock
@@ -26,6 +27,7 @@ import numpy
 
 from pyscf import ao2mo
 from pyscf import gto
+from pyscf import lib
 from pyscf import mcscf
 from pyscf import scf
 from pyscf.fci import addons as fci_addons
@@ -33,6 +35,7 @@ from pyscf.fci import cistring
 from pyscf.fci import direct_spin1
 from pyscf.fci import spin_op
 from pyscf.lib import logger
+from pyscf.mcscf import _gaslib
 from pyscf.mcscf import addons_gas
 from pyscf.mcscf import fci_gas
 from pyscf.mcscf import gasci
@@ -59,6 +62,97 @@ def make_integrals(norb):
 
 
 class TestGASRestrictions(unittest.TestCase):
+
+    def test_python_global_count_and_local_limit(self):
+        norb = (4,) + (2,) * 14
+        blocks = numpy.ones((1, 30), dtype=numpy.int32)
+        limits = addons_gas.check_kernel_limits(norb, (15, 15), blocks)
+        self.assertEqual(limits['ndet_estimate'], 2**32)
+
+        with self.assertRaisesRegex(ValueError, 'sector string count'):
+            addons_gas.check_kernel_limits(
+                (31, 31), (30, 30), [[15, 15, 15, 15]])
+        with self.assertRaisesRegex(ValueError, 'uint64_t'):
+            addons_gas.check_kernel_limits(
+                (31, 31, 1), (10, 10),
+                [[2, 8, 0, 2, 8, 0], [8, 2, 0, 8, 2, 0]])
+
+    def test_c_global_determinant_arithmetic(self):
+        lib = _gaslib.load_library()
+        self.assertEqual(lib.gas_det_addr.argtypes, [
+            ctypes.POINTER(_gaslib.GasSpaceStruct), _gaslib.gas_bid_t,
+            ctypes.c_uint32, ctypes.c_uint32,
+        ])
+        self.assertIs(lib.gas_det_addr.restype, ctypes.c_uint64)
+        nstr = (ctypes.c_uint32 * 2)()
+        blocks = (_gaslib.GasBlock * 1)()
+        gas = _gaslib.GasSpaceStruct()
+        gas.nsector = 2
+        gas.nblock = 1
+        gas.sector_nstr = nstr
+        gas.block = blocks
+        blocks[0].sa, blocks[0].sb = 0, 1
+        for na, nb in ((65535, 65537), (65536, 65536), (641, 6700417)):
+            nstr[0], nstr[1] = na, nb
+            for offset in (0, 2**32 - 1, 2**32, 2**32 + 1):
+                with self.subTest(na=na, nb=nb, offset=offset):
+                    blocks[0].offset = offset
+                    gas.ndet = offset + na * nb
+                    self.assertEqual(gas.ndet, offset + na * nb)
+                    self.assertEqual(
+                        lib.gas_block_ndet(ctypes.byref(gas), 0), na * nb)
+                    self.assertEqual(
+                        lib.gas_det_addr(ctypes.byref(gas), 0, 0, 0), offset)
+                    self.assertEqual(
+                        lib.gas_det_addr(ctypes.byref(gas), 0, na - 1, nb - 1),
+                        offset + na * nb - 1)
+
+    def test_c_constructor_prefix_overflow(self):
+        lib = _gaslib.load_library()
+        norb = numpy.asarray((18, 18), dtype=numpy.int32)
+        blocks = numpy.asarray([
+            (a, 18 - a, b, 18 - b)
+            for a in range(8, 11) for b in range(8, 11)
+        ], dtype=numpy.int32)
+        gas = _gaslib.GasSpaceStruct()
+        status = lib.gas_space_from_blocks(
+            ctypes.byref(gas), 2,
+            norb.ctypes.data_as(ctypes.POINTER(ctypes.c_int)), 18, 18,
+            len(blocks), blocks.ctypes.data_as(ctypes.POINTER(ctypes.c_int)))
+        try:
+            self.assertEqual(status, _gaslib.GAS_ERR_INVALID)
+        finally:
+            lib.gas_space_free(ctypes.byref(gas))
+
+    def test_c_vector_byte_overflow_rejected(self):
+        with fci_gas.GasSpace((2, 2), (2, 2), [[1, 1, 1, 1]]) as gas:
+            h1e, eri = make_integrals(4)
+            gos = numpy.ascontiguousarray(eri + eri.T)
+            hdiag = numpy.empty(gas.ndet)
+            ndet = gas.ndet
+            plan = ctypes.c_void_p()
+            try:
+                gas._gas.ndet = 2**61
+                self.assertEqual(gas.lib.fci_make_hdiag_gas(
+                    gas.c_ptr, _gaslib.double_ptr(h1e), _gaslib.double_ptr(eri),
+                    _gaslib.double_ptr(hdiag)), _gaslib.GAS_ERR_MEMORY)
+                status = gas.lib.fci_rdm_gas_plan_create(
+                    ctypes.byref(plan), gas.c_ptr)
+                if plan.value:
+                    gas.lib.fci_rdm_gas_plan_free(plan)
+                    plan = ctypes.c_void_p()
+                self.assertEqual(status, _gaslib.GAS_ERR_INVALID)
+                gas._gas.ndet = ndet
+                gas.compress_links()
+                gas._gas.ndet = 2**61
+                status = gas.lib.fci_contract_gas_plan_create(
+                    ctypes.byref(plan), gas.c_ptr,
+                    _gaslib.double_ptr(eri), _gaslib.double_ptr(gos))
+                if plan.value:
+                    gas.lib.fci_contract_gas_plan_free(plan)
+                self.assertEqual(status, _gaslib.GAS_ERR_INVALID)
+            finally:
+                gas._gas.ndet = ndet
 
     def test_nelec_spin_inference(self):
         cases = (
@@ -220,6 +314,51 @@ class TestGASFCISolver(unittest.TestCase):
         self.assertIsNone(plan._plan)
         self.assertIsNone(plan.gas)
 
+    def test_sparse_ab_rdms(self):
+        occupations = [tuple(row) for row in numpy.ndindex((3,) * 4)
+                       if sum(row) == 2]
+        cas_blocks = [a + b for a in occupations for b in occupations]
+        cases = [((13,), (1, 2), None, None),
+                 ((10,), (3, 3), None, None),
+                 ((2, 6), (3, 4), [[1, 2, 1, 3]], None),
+                 # Force beta tiles 3+1, then multiple beta consumers.
+                 ((4,), (1, 1), None, (15, 0)),
+                 ((2, 2, 2, 2), (2, 2), cas_blocks, (32, 0))]
+        rng = numpy.random.default_rng(186)
+        for orbs, nelec, blocks, limits in cases:
+            norb = sum(orbs)
+            solver = fci_gas.FCISolver(gas_orbs=orbs, gas_restr=blocks)
+            with solver.make_rdm_plan(norb, nelec) as plan:
+                if limits is not None:
+                    setter = plan.lib.fci_rdm_gas_plan_set_ab_compact_limits
+                    setter.argtypes = [ctypes.c_void_p, ctypes.c_uint64,
+                                       ctypes.c_uint64]
+                    setter.restype = ctypes.c_int
+                    self.assertEqual(setter(plan._plan, *limits),
+                                     _gaslib.GAS_SUCCESS)
+                bra, ket = rng.normal(size=(2, plan.ndet))
+                bra *= 1.3 / numpy.linalg.norm(bra)
+                ket *= 0.7 / numpy.linalg.norm(ket)
+                vectors = ((ket, ket), (bra, ket), (bra * 0, ket),
+                           (ket, bra), (ket, ket))
+                if limits is not None:
+                    vectors = vectors[:3] + ((bra, ket * 0),) + vectors[3:]
+                with lib.with_omp_threads(1):
+                    references = [direct_spin1.trans_rdm12s(
+                        fci_gas.gas2fci(left, plan.gas),
+                        fci_gas.gas2fci(right, plan.gas), norb, nelec)
+                        for left, right in vectors]
+                for threads in (1, 4, 1):
+                    with lib.with_omp_threads(threads):
+                        for (left, right), ref in zip(vectors, references):
+                            with self.subTest(orbs=orbs, threads=threads,
+                                              ordinary=left is right):
+                                one, two = plan.make_rdm12s(left, right)
+                                expected = ref[0] + (ref[1][0], ref[1][1], ref[1][3])
+                                for actual, target in zip(one + two, expected):
+                                    numpy.testing.assert_allclose(
+                                        actual, target, atol=1e-12, rtol=0)
+
     def test_rdm_plan_validation_and_temporary_lifetime(self):
         solver = fci_gas.FCISolver(gas_orbs=(1, 2),
                                   gas_restr=((1, 0, 0, 1),))
@@ -319,13 +458,18 @@ class TestGASFCISolver(unittest.TestCase):
         h2e = fci_gas.absorb_h1e(
             self.h1e, self.eri, self.norb, self.nelec, fac=0.5)
 
-        with solver.make_space(
+        # Use one thread to retain multi-consumer batches for materialized T1 reuse.
+        with lib.with_omp_threads(1), solver.make_space(
                 self.norb, self.nelec, compress_links=True) as gas:
             rng = numpy.random.default_rng(31)
             vectors = (
                 rng.normal(size=gas.ndet),
+                numpy.zeros(gas.ndet),
                 rng.normal(size=gas.ndet),
             )
+            workspace_bytes = gas.lib.fci_contract_gas_plan_workspace_bytes
+            self.assertEqual(workspace_bytes.argtypes, [ctypes.c_void_p])
+            self.assertIs(workspace_bytes.restype, ctypes.c_uint64)
             with fci_gas.GasContractPlan(gas, h2e) as plan:
                 for ci in vectors:
                     planned = plan.contract(ci)
@@ -333,10 +477,42 @@ class TestGASFCISolver(unittest.TestCase):
                         h2e, ci, self.norb, self.nelec, plan=plan)
                     one_shot = solver.contract_2e(
                         h2e, ci, self.norb, self.nelec)
+                    full_ci = fci_gas.gas2fci(ci, gas)
+                    reference = fci_gas.fci2gas(
+                        direct_spin1.contract_2e(
+                            h2e, full_ci, self.norb, self.nelec), gas)
+                    numpy.testing.assert_allclose(
+                        planned, reference, atol=1e-11, rtol=0)
                     numpy.testing.assert_allclose(
                         planned, through_solver, atol=1e-12, rtol=0)
                     numpy.testing.assert_allclose(
                         planned, one_shot, atol=1e-12, rtol=0)
+                self.assertGreater(workspace_bytes(plan._plan), 0)
+            self.assertIsNone(plan._plan)
+
+    def test_contract_plan_pipeline_tiles(self):
+        norb, nelec = 8, (3, 3)
+        solver = fci_gas.FCISolver(gas_orbs=(norb,))
+        h1e, eri = make_integrals(norb)
+        h2e = fci_gas.absorb_h1e(h1e, eri, norb, nelec, fac=0.5)
+
+        # Use one thread to exercise multiple pipeline microtiles and a partial tail.
+        with lib.with_omp_threads(1), solver.make_space(
+                norb, nelec, compress_links=True) as gas:
+            rng = numpy.random.default_rng(32)
+            vectors = (
+                rng.normal(size=gas.ndet),
+                numpy.zeros(gas.ndet),
+                rng.normal(size=gas.ndet),
+            )
+            with fci_gas.GasContractPlan(gas, h2e) as plan:
+                for ci in vectors:
+                    full_ci = fci_gas.gas2fci(ci, gas)
+                    reference = fci_gas.fci2gas(
+                        direct_spin1.contract_2e(
+                            h2e, full_ci, norb, nelec), gas)
+                    numpy.testing.assert_allclose(
+                        plan.contract(ci), reference, atol=1e-11, rtol=0)
 
     def test_borrowed_contract_plan_equivalent_specs_and_ownership(self):
         solver = fci_gas.FCISolver(

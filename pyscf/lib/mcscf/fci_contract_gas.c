@@ -40,7 +40,8 @@ enum {
         ABBA_WRITEBACK_TILE = 32,
         OMP_TASK_FACTOR = 32,
         OMP_MAX_ALPHA_SPLIT = 64,
-        OMP_MIN_ALPHA_TILE = 4
+        OMP_MIN_ALPHA_TILE = 4,
+        ABBA_PIPELINE_T1_BYTES = 256 * 1024
 };
 
 static const size_t BB_TRANSPOSE_MAX_ELEMS = 67108864u;
@@ -67,6 +68,16 @@ static uint32_t abba_beta_tile_size(uint32_t nb0, uint32_t nop, uint32_t na1)
         if (tile > nb0) {
                 tile = nb0;
         }
+        return (uint32_t)tile;
+}
+
+static uint32_t abba_pipeline_beta_tile_size(uint32_t nb0, uint32_t nop,
+                                             uint32_t na1)
+{
+        size_t denom = (size_t)nop * (size_t)na1 * sizeof(double);
+        size_t tile = denom == 0u ? nb0 : ABBA_PIPELINE_T1_BYTES / denom;
+        if (tile < 1u) tile = 1u;
+        if (tile > nb0) tile = nb0;
         return (uint32_t)tile;
 }
 
@@ -103,16 +114,15 @@ typedef struct {
         size_t op_map_cap;
         uint16_t *op;
         size_t op_cap;
+        uint32_t *aa_row;
+        size_t aa_row_cap;
 
-        size_t arena_zeroed_upto;
-
-        /* A hit is an alpha link whose destination address lies inside the
-         * current alpha tile [a0,a1).
-         * Building the list once per ABBA batch lets each beta tile reuse it
-         * instead of rescanning mostly-missing alpha links. */
+        /* Alpha links landing in the current destination tile [a0,a1). */
         gas_alpha_hit_t *alpha_hit;
         size_t alpha_hit_cap;
         uint32_t alpha_hit_n;
+        int64_t *alpha_slot;
+        size_t alpha_slot_cap;
 } gas_contract_ws_t;
 
 typedef enum {
@@ -155,7 +165,7 @@ struct gas_contract_plan {
 #endif
 };
 
-static inline void contract_zero(double *x, uint32_t n)
+static inline void contract_zero(double *x, uint64_t n)
 {
         memset(x, 0, (size_t)n * sizeof(*x));
 }
@@ -612,7 +622,9 @@ static inline void contract_ws_free(gas_contract_ws_t *ws)
         free(ws->pair);
         free(ws->op_map);
         free(ws->op);
+        free(ws->aa_row);
         free(ws->alpha_hit);
+        free(ws->alpha_slot);
         memset(ws, 0, sizeof(*ws));
 }
 
@@ -622,7 +634,9 @@ static inline uint64_t contract_ws_bytes(const gas_contract_ws_t *ws)
                (uint64_t)ws->pair_cap * sizeof(*ws->pair) +
                (uint64_t)ws->op_map_cap * sizeof(*ws->op_map) +
                (uint64_t)ws->op_cap * sizeof(*ws->op) +
-               (uint64_t)ws->alpha_hit_cap * sizeof(*ws->alpha_hit);
+               (uint64_t)ws->aa_row_cap * sizeof(*ws->aa_row) +
+               (uint64_t)ws->alpha_hit_cap * sizeof(*ws->alpha_hit) +
+               (uint64_t)ws->alpha_slot_cap * sizeof(*ws->alpha_slot);
 }
 
 static size_t contract_grow_capacity(size_t cap, size_t need)
@@ -642,16 +656,17 @@ static int reserve_arena(gas_contract_ws_t *ws, size_t n)
         if (n <= ws->arena_cap) {
                 return GAS_SUCCESS;
         }
+        if (n > SIZE_MAX / sizeof(*ws->arena)) {
+                return GAS_ERR_MEMORY;
+        }
         size_t cap = contract_grow_capacity(ws->arena_cap, n);
+        if (cap > SIZE_MAX / sizeof(*ws->arena)) cap = n;
         double *p = realloc(ws->arena, cap * sizeof(*p));
         if (p == 0) {
                 return GAS_ERR_MEMORY;
         }
         ws->arena = p;
         ws->arena_cap = cap;
-        if (ws->arena_zeroed_upto > cap) {
-                ws->arena_zeroed_upto = cap;
-        }
         return GAS_SUCCESS;
 }
 
@@ -663,13 +678,36 @@ static int reserve_alpha_hitlist(gas_contract_ws_t *ws, size_t n)
         if (n <= ws->alpha_hit_cap) {
                 return GAS_SUCCESS;
         }
+        if (n > SIZE_MAX / sizeof(*ws->alpha_hit)) {
+                return GAS_ERR_MEMORY;
+        }
         size_t cap = contract_grow_capacity(ws->alpha_hit_cap, n);
+        if (cap > SIZE_MAX / sizeof(*ws->alpha_hit)) cap = n;
         gas_alpha_hit_t *p = realloc(ws->alpha_hit, cap * sizeof(*p));
         if (p == 0) {
                 return GAS_ERR_MEMORY;
         }
         ws->alpha_hit = p;
         ws->alpha_hit_cap = cap;
+        return GAS_SUCCESS;
+}
+
+static int reserve_alpha_slots(gas_contract_ws_t *ws, size_t n)
+{
+        if (n <= ws->alpha_slot_cap) {
+                return GAS_SUCCESS;
+        }
+        if (n > SIZE_MAX / sizeof(*ws->alpha_slot)) {
+                return GAS_ERR_MEMORY;
+        }
+        size_t cap = contract_grow_capacity(ws->alpha_slot_cap, n);
+        if (cap > SIZE_MAX / sizeof(*ws->alpha_slot)) cap = n;
+        int64_t *p = realloc(ws->alpha_slot, cap * sizeof(*p));
+        if (p == 0) {
+                return GAS_ERR_MEMORY;
+        }
+        ws->alpha_slot = p;
+        ws->alpha_slot_cap = cap;
         return GAS_SUCCESS;
 }
 
@@ -717,6 +755,44 @@ static int reserve_ops(gas_contract_ws_t *ws, size_t n)
         ws->op_cap = cap;
         return GAS_SUCCESS;
 }
+
+#ifdef _OPENMP
+static int reserve_aa_rows(gas_contract_ws_t *ws, size_t n)
+{
+        if (n <= ws->aa_row_cap) {
+                return GAS_SUCCESS;
+        }
+        size_t cap = contract_grow_capacity(ws->aa_row_cap, n);
+        if (cap > SIZE_MAX / sizeof(*ws->aa_row)) {
+                return GAS_ERR_MEMORY;
+        }
+        uint32_t *p = realloc(ws->aa_row, cap * sizeof(*p));
+        if (p == 0) {
+                return GAS_ERR_MEMORY;
+        }
+        ws->aa_row = p;
+        ws->aa_row_cap = cap;
+        return GAS_SUCCESS;
+}
+
+/* Reserve destination-row scratch before contraction can write output. */
+static int prepare_aa_coalesce_ws(gas_contract_ws_t *ws, uint32_t nrow,
+                                  uint32_t ntile)
+{
+        if (contract_grow_capacity(ws->op_map_cap, nrow) >
+                    SIZE_MAX / sizeof(*ws->op_map) ||
+            contract_grow_capacity(ws->arena_cap, nrow) >
+                    SIZE_MAX / sizeof(*ws->arena)) {
+                return GAS_ERR_MEMORY;
+        }
+        if (reserve_op_map(ws, nrow) != GAS_SUCCESS ||
+            reserve_arena(ws, nrow) != GAS_SUCCESS ||
+            reserve_aa_rows(ws, ntile) != GAS_SUCCESS) {
+                return GAS_ERR_MEMORY;
+        }
+        return GAS_SUCCESS;
+}
+#endif
 
 #ifdef _OPENMP
 static gas_tid_t find_table_in_row(gas_sid_t dst,
@@ -806,83 +882,112 @@ static void contract_aa_path(const gas_space_t *gas,
 }
 
 #ifdef _OPENMP
-static int contract_aa_path_rows_accum(const gas_space_t *gas,
-                                       const double *restrict eri,
-                                       const double *restrict ci0,
-                                       double *restrict ci1,
-                                       uint32_t nnorb,
-                                       gas_bid_t bsrc, gas_bid_t bdst,
-                                       gas_tid_t tid1, gas_tid_t tid2,
-                                       uint32_t a0, uint32_t a1,
-                                       gas_contract_ws_t *ws)
+/* Combine matching table pairs for each source row before beta-row updates. */
+static int contract_aa_block_pair_rows_coalesced(
+        const gas_space_t *gas, const double *restrict eri,
+        const double *restrict ci0, double *restrict ci1, uint32_t nnorb,
+        gas_bid_t bsrc, gas_bid_t bdst, uint32_t a0, uint32_t a1,
+        gas_contract_ws_t *ws)
 {
         const gas_block_t *bs = gas->block + bsrc;
         const gas_block_t *bd = gas->block + bdst;
-        const gas_link_table_t *t1 = gas->table + tid1;
-        const gas_link_table_t *t2 = gas->table + tid2;
         const uint32_t nb = gas->sector_nstr[bs->sb];
         const uint32_t na1 = gas->sector_nstr[bd->sa];
         const double *src = ci0 + bs->offset;
         double *dst = ci1 + bd->offset;
+        gas_row_t tr = gas->T.row[bs->sa];
+        gas_row_t rr = gas->R.row[bd->sa];
+        const gas_sid_t *middle_fwd = gas->T.dst + tr.off;
+        const gas_sid_t *middle_rev = gas->R.src + rr.off;
+        const gas_tid_t *second_tid = gas->R.tid + rr.off;
 
         if (a0 > na1) a0 = na1;
         if (a1 > na1) a1 = na1;
         if (a1 <= a0) return GAS_SUCCESS;
+        if (bs->sb != bd->sb) return GAS_ERR_INVALID;
 
-        if (na1 > UINT16_MAX ||
-            reserve_op_map(ws, na1) != GAS_SUCCESS ||
-            reserve_ops(ws, na1) != GAS_SUCCESS ||
-            reserve_arena(ws, na1) != GAS_SUCCESS ||
-            ws->op_map == 0 || ws->op == 0 || ws->arena == 0) {
+        /* Check matching table dimensions before writing output. */
+        uint32_t vi = 0u;
+        uint32_t vj = 0u;
+        uint32_t npair = 0u;
+        while (vi < tr.n && vj < rr.n) {
+                if (middle_fwd[vi] < middle_rev[vj]) {
+                        vi++;
+                } else if (middle_fwd[vi] > middle_rev[vj]) {
+                        vj++;
+                } else {
+                        const gas_link_table_t *t1 = gas->table + tr.off + vi;
+                        const gas_link_table_t *t2 = gas->table + second_tid[vj];
+                        if (t1->nsrc != gas->sector_nstr[bs->sa] ||
+                            t2->nsrc != gas->sector_nstr[middle_fwd[vi]]) {
+                                return GAS_ERR_INVALID;
+                        }
+                        if (t1->nlink != 0u && t2->nlink != 0u) npair++;
+                        vi++;
+                        vj++;
+                }
+        }
+        if (npair == 0u) return GAS_SUCCESS;
+        if (ws == 0 || prepare_aa_coalesce_ws(ws, na1, a1 - a0) != GAS_SUCCESS) {
                 return GAS_ERR_MEMORY;
         }
-        for (uint32_t i = 0; i < na1; i++) {
-                ws->op_map[i] = -1;
-        }
+
+        for (uint32_t i = 0u; i < na1; i++) ws->op_map[i] = -1;
         double *acc = ws->arena;
+        const uint32_t nsrc = gas->sector_nstr[bs->sa];
 
-        /* Large-block AA kernel.  For a fixed source alpha string, the two
-         * one-electron alpha paths can reach the same destination alpha string
-         * through different intermediate strings/orderings.  A direct kernel would do
-         * one full beta-row AXPY per path.  Here all coefficients landing on the
-         * same destination alpha row are accumulated first, then one AXPY is
-         * issued.  This mirrors the BB coefficient-accumulation kernel and
-         * targets the large dense beta rows in grouped2x8. */
-        for (uint32_t ia0 = 0; ia0 < t1->nsrc; ia0++) {
+        for (uint32_t ia0 = 0u; ia0 < nsrc; ia0++) {
                 const double *src_row = src + (uint64_t)ia0 * nb;
-                const gas_link_entry_t *r1 = t1->link + (uint64_t)ia0 * t1->nlink;
-                uint32_t ntouch = 0;
+                uint32_t ntouch = 0u;
+                uint32_t i = 0u;
+                uint32_t j = 0u;
 
-                for (uint32_t k1 = 0; k1 < t1->nlink; k1++) {
-                        const gas_link_entry_t *e1 = r1 + k1;
-                        const gas_link_entry_t *r2 = t2->link +
-                                (uint64_t)e1->addr * t2->nlink;
-                        uint16_t op1 = gas_link_ia(e1);
-                        int s1 = e1->sign;
-                        for (uint32_t k2 = 0; k2 < t2->nlink; k2++) {
-                                const gas_link_entry_t *e2 = r2 + k2;
-                                uint32_t ia2 = e2->addr;
-                                if (ia2 < a0 || ia2 >= a1) continue;
-                                double fac = (double)(s1 * e2->sign) *
-                                        eri[(uint64_t)gas_link_ia(e2) * nnorb + op1];
-                                int32_t pos = ws->op_map[ia2];
-                                if (pos < 0) {
-                                        pos = (int32_t)ntouch;
-                                        ws->op_map[ia2] = pos;
-                                        ws->op[ntouch++] = (uint16_t)ia2;
-                                        acc[ia2] = fac;
-                                } else {
-                                        acc[ia2] += fac;
+                while (i < tr.n && j < rr.n) {
+                        if (middle_fwd[i] < middle_rev[j]) {
+                                i++;
+                                continue;
+                        }
+                        if (middle_fwd[i] > middle_rev[j]) {
+                                j++;
+                                continue;
+                        }
+                        const gas_link_table_t *t1 = gas->table + tr.off + i;
+                        const gas_link_table_t *t2 = gas->table + second_tid[j];
+                        const gas_link_entry_t *r1 = t1->link +
+                                (uint64_t)ia0 * t1->nlink;
+                        for (uint32_t k1 = 0u; k1 < t1->nlink; k1++) {
+                                const gas_link_entry_t *e1 = r1 + k1;
+                                const gas_link_entry_t *r2 = t2->link +
+                                        (uint64_t)e1->addr * t2->nlink;
+                                const uint16_t op1 = gas_link_ia(e1);
+                                const int s1 = e1->sign;
+                                for (uint32_t k2 = 0u; k2 < t2->nlink; k2++) {
+                                        const gas_link_entry_t *e2 = r2 + k2;
+                                        const uint32_t ia2 = e2->addr;
+                                        if (ia2 < a0 || ia2 >= a1) continue;
+                                        const double fac =
+                                                (double)(s1 * e2->sign) *
+                                                eri[(uint64_t)gas_link_ia(e2) *
+                                                    nnorb + op1];
+                                        if (ws->op_map[ia2] < 0) {
+                                                ws->op_map[ia2] = 0;
+                                                ws->aa_row[ntouch++] = ia2;
+                                                acc[ia2] = fac;
+                                        } else {
+                                                acc[ia2] += fac;
+                                        }
                                 }
                         }
+                        i++;
+                        j++;
                 }
 
-                uint32_t it = 0;
-                for (; it + 4u <= ntouch; it += 4u) {
-                        uint32_t ia20 = ws->op[it + 0u];
-                        uint32_t ia21 = ws->op[it + 1u];
-                        uint32_t ia22 = ws->op[it + 2u];
-                        uint32_t ia23 = ws->op[it + 3u];
+                uint32_t it = 0u;
+                for (; ntouch - it >= 4u; it += 4u) {
+                        const uint32_t ia20 = ws->aa_row[it + 0u];
+                        const uint32_t ia21 = ws->aa_row[it + 1u];
+                        const uint32_t ia22 = ws->aa_row[it + 2u];
+                        const uint32_t ia23 = ws->aa_row[it + 3u];
                         contract_axpy4(dst + (uint64_t)ia20 * nb,
                                        dst + (uint64_t)ia21 * nb,
                                        dst + (uint64_t)ia22 * nb,
@@ -894,9 +999,9 @@ static int contract_aa_path_rows_accum(const gas_space_t *gas,
                         ws->op_map[ia22] = -1;
                         ws->op_map[ia23] = -1;
                 }
-                if (it + 2u <= ntouch) {
-                        uint32_t ia20 = ws->op[it + 0u];
-                        uint32_t ia21 = ws->op[it + 1u];
+                if (ntouch - it >= 2u) {
+                        const uint32_t ia20 = ws->aa_row[it + 0u];
+                        const uint32_t ia21 = ws->aa_row[it + 1u];
                         contract_axpy2(dst + (uint64_t)ia20 * nb,
                                        dst + (uint64_t)ia21 * nb,
                                        src_row, acc[ia20], acc[ia21], nb);
@@ -905,7 +1010,7 @@ static int contract_aa_path_rows_accum(const gas_space_t *gas,
                         it += 2u;
                 }
                 for (; it < ntouch; it++) {
-                        uint32_t ia2 = ws->op[it];
+                        const uint32_t ia2 = ws->aa_row[it];
                         contract_axpy(dst + (uint64_t)ia2 * nb,
                                       src_row, acc[ia2], nb);
                         ws->op_map[ia2] = -1;
@@ -1559,39 +1664,167 @@ static gas_batch_status_t contract_abba_batch_alpha_tile(
                 return GAS_BATCH_DONE;
         }
 
+        if (nop > SIZE_MAX / nat) {
+                return GAS_BATCH_FALLBACK;
+        }
+        size_t alpha_slot_n = (size_t)nop * nat;
+        /* Even one beta row must fit before preparing the alpha map. */
+        if (alpha_slot_n > ABBA_WORKSPACE_MAX_ELEMS ||
+            alpha_slot_n > SIZE_MAX / sizeof(*ws->alpha_slot)) {
+                return GAS_BATCH_FALLBACK;
+        }
         uint32_t btile = abba_beta_tile_size(nb0, nop, nat);
         if (btile == 0u) {
                 return GAS_BATCH_DONE;
         }
-
+        uint32_t pipeline_btile = 0u;
+        size_t pipeline_t1_elems = 0u;
+        if (npair == 1u) {
+                gas_bid_t bdst = (gas_bid_t)ws->pair[0].first;
+                uint32_t nb1 = gas->sector_nstr[gas->block[bdst].sb];
+                uint32_t tile = abba_pipeline_beta_tile_size(nb0, nop, nat);
+                if (tile <= ABBA_WORKSPACE_MAX_ELEMS / alpha_slot_n &&
+                    nb1 <= ABBA_WORKSPACE_MAX_ELEMS / nat) {
+                        size_t t1_elems = alpha_slot_n * tile;
+                        size_t y_elems = (size_t)nb1 * nat;
+                        if (t1_elems <= ABBA_WORKSPACE_MAX_ELEMS - y_elems &&
+                            reserve_arena(ws, t1_elems + y_elems) == GAS_SUCCESS) {
+                                pipeline_btile = tile;
+                                pipeline_t1_elems = t1_elems;
+                        }
+                }
+        }
+        size_t t1_elems = 0u;
+        if (pipeline_btile == 0u) {
+                if (btile > ABBA_WORKSPACE_MAX_ELEMS / alpha_slot_n) {
+                        return GAS_BATCH_FALLBACK;
+                }
+                t1_elems = alpha_slot_n * btile;
+                if (reserve_arena(ws, t1_elems) != GAS_SUCCESS) {
+                        return GAS_BATCH_FALLBACK;
+                }
+        }
         if (build_alpha_hitlist(ta, a0, a1, ws) != GAS_SUCCESS) {
                 return GAS_BATCH_FALLBACK;
+        }
+        if (reserve_alpha_slots(ws, alpha_slot_n) != GAS_SUCCESS) {
+                return GAS_BATCH_FALLBACK;
+        }
+        memset(ws->alpha_slot, 0, alpha_slot_n * sizeof(*ws->alpha_slot));
+        for (uint32_t ih = 0; ih < ws->alpha_hit_n; ih++) {
+                const gas_alpha_hit_t *h = ws->alpha_hit + ih;
+                int64_t source = (int64_t)h->src_row + 1;
+                size_t slot = (size_t)h->op_index * nat + h->rel_addr;
+                ws->alpha_slot[slot] = h->sign < 0 ? -source : source;
+        }
+
+        /* Keep Y live across bounded T1 microtiles for a single consumer. */
+        if (npair == 1u) {
+                gas_bid_t bdst = (gas_bid_t)ws->pair[0].first;
+                gas_tid_t tidb = ws->pair[0].second;
+                const gas_link_table_t *tb = gas->table + tidb;
+                gas_sid_t bdst_sid = gas->block[bdst].sb;
+                uint32_t nb1 = gas->sector_nstr[bdst_sid];
+                double *dst = ci1 + gas->block[bdst].offset;
+                size_t y_elems = (size_t)nb1 * nat;
+                if (pipeline_btile != 0u) {
+                        double *t1 = ws->arena;
+                        double *y = ws->arena + pipeline_t1_elems;
+                        memset(y, 0, y_elems * sizeof(*y));
+                        for (uint32_t b0 = 0; b0 < nb0;
+                             b0 += pipeline_btile) {
+                                uint32_t b1lim = nb0 - b0 < pipeline_btile ?
+                                        nb0 : b0 + pipeline_btile;
+                                for (uint32_t io = 0; io < nop; io++) {
+                                        const int64_t *restrict slots =
+                                                ws->alpha_slot + (size_t)io * nat;
+                                        for (uint32_t ib0 = b0; ib0 < b1lim; ib0++) {
+                                                double *restrict t = t1 +
+                                                        ((size_t)io * pipeline_btile +
+                                                         (ib0 - b0)) * nat;
+                                                for (uint32_t ia = 0; ia < nat; ia++) {
+                                                        int64_t source = slots[ia];
+                                                        if (source > 0) {
+                                                                t[ia] = src[
+                                                                        (uint64_t)(source - 1) *
+                                                                        nb0 + ib0];
+                                                        } else if (source < 0) {
+                                                                t[ia] = -src[
+                                                                        (uint64_t)(-source - 1) *
+                                                                        nb0 + ib0];
+                                                        } else {
+                                                                t[ia] = 0.0;
+                                                        }
+                                                }
+                                        }
+                                }
+                                for (uint32_t ib0 = b0; ib0 < b1lim; ib0++) {
+                                        const gas_link_entry_t *rb = tb->link +
+                                                (uint64_t)ib0 * tb->nlink;
+                                        const double *tbase = t1 +
+                                                (size_t)(ib0 - b0) * nat;
+                                        uint32_t kb = 0u;
+                                        while (kb < tb->nlink) {
+                                                const gas_link_entry_t *eb0 = rb + kb;
+                                                if (kb + 1u < tb->nlink) {
+                                                        const gas_link_entry_t *eb1 =
+                                                                rb + kb + 1u;
+                                                        if (eb0->addr != eb1->addr) {
+                                                                double *restrict y0 = y +
+                                                                        (size_t)eb0->addr * nat;
+                                                                double *restrict y1 = y +
+                                                                        (size_t)eb1->addr * nat;
+                                                                abba_fused_ops_pair2x4(
+                                                                        y0, y1, tbase,
+                                                                        (size_t)pipeline_btile * nat,
+                                                                        gos, nnorb,
+                                                                        gas_link_ia(eb0),
+                                                                        gas_link_ia(eb1),
+                                                                        ws->op, nop,
+                                                                        (double)eb0->sign,
+                                                                        (double)eb1->sign, nat);
+                                                                kb += 2u;
+                                                                continue;
+                                                        }
+                                                }
+                                                double *restrict y0 = y +
+                                                        (size_t)eb0->addr * nat;
+                                                abba_fused_ops(
+                                                        y0, tbase,
+                                                        (size_t)pipeline_btile * nat,
+                                                        gos, nnorb, gas_link_ia(eb0),
+                                                        ws->op, nop,
+                                                        (double)eb0->sign, nat);
+                                                kb++;
+                                        }
+                                }
+                        }
+                        abba_transpose_add(dst, nb1, y, nat, nb1, a0);
+                        return GAS_BATCH_DONE;
+                }
         }
 
         for (uint32_t b0 = 0; b0 < nb0; b0 += btile) {
                 uint32_t b1lim = nb0 - b0 < btile ? nb0 : b0 + btile;
-                /* Keep one invariant [op][full-btile][alpha] layout even for
-                 * the final partial beta tile.  Unused beta rows are never
-                 * read, while stable strides make earlier zero state reusable. */
+                /* Keep [op][full-btile][alpha] strides fixed for the last
+                 * beta tile; only its valid rows are packed and read. */
                 uint32_t t1_nbt = btile;
-                size_t dense_t1_elems = (size_t)nop * t1_nbt * nat;
-                size_t t1_elems = dense_t1_elems;
-                if (t1_elems > ABBA_WORKSPACE_MAX_ELEMS ||
-                    reserve_arena(ws, t1_elems) != GAS_SUCCESS) {
-                        return GAS_BATCH_FALLBACK;
-                }
-                if (b0 == 0u) {
-                        memset(ws->arena, 0, t1_elems * sizeof(*ws->arena));
-                        ws->arena_zeroed_upto = t1_elems;
-                }
-                for (uint32_t ih = 0; ih < ws->alpha_hit_n; ih++) {
-                        const gas_alpha_hit_t *h = ws->alpha_hit + ih;
-                        const double *restrict src_row = src + (uint64_t)h->src_row * nb0;
-                        double *t = ws->arena +
-                                ((size_t)h->op_index * t1_nbt * nat + h->rel_addr);
-                        double sgn = (double)h->sign;
+                for (uint32_t io = 0; io < nop; io++) {
+                        const int64_t *restrict slots =
+                                ws->alpha_slot + (size_t)io * nat;
                         for (uint32_t ib0 = b0; ib0 < b1lim; ib0++) {
-                                t[(size_t)(ib0 - b0) * nat] = sgn * src_row[ib0];
+                                double *restrict t = ws->arena +
+                                        ((size_t)io * t1_nbt + (ib0 - b0)) * nat;
+                                for (uint32_t ia = 0; ia < nat; ia++) {
+                                        int64_t source = slots[ia];
+                                        if (source > 0) {
+                                                t[ia] = src[(uint64_t)(source - 1) * nb0 + ib0];
+                                        } else if (source < 0) {
+                                                t[ia] = -src[(uint64_t)(-source - 1) * nb0 + ib0];
+                                        } else {
+                                                t[ia] = 0.0;
+                                        }
+                                }
                         }
                 }
 
@@ -1602,8 +1835,9 @@ static gas_batch_status_t contract_abba_batch_alpha_tile(
                         gas_sid_t bdst_sid = gas->block[bdst].sb;
                         uint32_t nb1 = gas->sector_nstr[bdst_sid];
                         double *dst = ci1 + gas->block[bdst].offset;
-                        size_t y_elems = (size_t)nb1 * nat;
-                        int use_tile = t1_elems + y_elems <= ABBA_WORKSPACE_MAX_ELEMS &&
+                        size_t y_elems = nb1 <= ABBA_WORKSPACE_MAX_ELEMS / nat ?
+                                         (size_t)nb1 * nat : ABBA_WORKSPACE_MAX_ELEMS;
+                        int use_tile = y_elems <= ABBA_WORKSPACE_MAX_ELEMS - t1_elems &&
                                        reserve_arena(ws, t1_elems + y_elems) == GAS_SUCCESS;
                         double *t1 = ws->arena;
 
@@ -1962,7 +2196,7 @@ static gas_omp_task_t *build_omp_tasks(const gas_space_t *gas, uint32_t *ntask)
 
                 for (uint32_t q = 0; q < row.n; q++) {
                         uint64_t w = block_cost[row.off + q];
-                        uint64_t want64 = (w + target - 1u) / target;
+                        uint64_t want64 = w / target + (w % target != 0u);
                         uint32_t by_rows =
                                 (na + OMP_MIN_ALPHA_TILE - 1u) /
                                 OMP_MIN_ALPHA_TILE;
@@ -2064,11 +2298,11 @@ static void zero_alpha_range(const gas_space_t *gas, double *ci1,
                 gas_bid_t b = row.off + q;
                 uint32_t nb = gas->sector_nstr[gas->block[b].sb];
                 contract_zero(ci1 + gas->block[b].offset + (uint64_t)a0 * nb,
-                              (a1 - a0) * nb);
+                              (uint64_t)(a1 - a0) * nb);
         }
 }
 
-static void contract_aa_alpha_range(const gas_space_t *gas,
+static int contract_aa_alpha_range(const gas_space_t *gas,
                                     const double *restrict eri,
                                     const double *restrict ci0,
                                     double *restrict ci1,
@@ -2097,6 +2331,11 @@ static void contract_aa_alpha_range(const gas_space_t *gas,
                 const gas_bid_t *source_block = gas->D.by_beta_bid + srow.off;
 
                 for (uint32_t q = 0; q < srow.n; q++) {
+                        int status = contract_aa_block_pair_rows_coalesced(
+                                gas, eri, ci0, ci1, nnorb, source_block[q], bdst,
+                                a0, a1, ws);
+                        if (status == GAS_SUCCESS) continue;
+                        if (status != GAS_ERR_MEMORY) return status;
                         gas_row_t tr = gas->T.row[alpha_src[q]];
                         const gas_sid_t *middle_fwd = gas->T.dst + tr.off;
                         uint32_t i = 0;
@@ -2108,23 +2347,17 @@ static void contract_aa_alpha_range(const gas_space_t *gas,
                                 } else if (middle_fwd[i] > middle_rev[j]) {
                                         j++;
                                 } else {
-                                        if (ws == 0 ||
-                                            contract_aa_path_rows_accum(
-                                                    gas, eri, ci0, ci1, nnorb,
-                                                    source_block[q], bdst,
-                                                    tr.off + i, second_tid[j],
-                                                    a0, a1, ws) != GAS_SUCCESS) {
-                                                contract_aa_path_rows(
-                                                        gas, eri, ci0, ci1, nnorb,
-                                                        source_block[q], bdst,
-                                                        tr.off + i, second_tid[j], a0, a1);
-                                        }
+                                        contract_aa_path_rows(
+                                                gas, eri, ci0, ci1, nnorb,
+                                                source_block[q], bdst,
+                                                tr.off + i, second_tid[j], a0, a1);
                                         i++;
                                         j++;
                                 }
                         }
                 }
         }
+        return GAS_SUCCESS;
 }
 
 static void contract_bb_alpha_range(const gas_space_t *gas,
@@ -2279,7 +2512,7 @@ static void contract_abba_alpha_range(const gas_space_t *gas,
         }
 }
 
-static void contract_2e_alpha_range(const gas_space_t *gas,
+static int contract_2e_alpha_range(const gas_space_t *gas,
                                     const double *restrict eri,
                                     const double *restrict gos,
                                     const double *restrict ci0,
@@ -2289,12 +2522,14 @@ static void contract_2e_alpha_range(const gas_space_t *gas,
                                     uint32_t a0, uint32_t a1,
                                     gas_contract_ws_t *ws)
 {
-        contract_aa_alpha_range(gas, eri, ci0, ci1, nnorb,
-                                adst, q0, q1, a0, a1, ws);
+        int status = contract_aa_alpha_range(gas, eri, ci0, ci1, nnorb,
+                                              adst, q0, q1, a0, a1, ws);
+        if (status != GAS_SUCCESS) return status;
         contract_bb_alpha_range(gas, eri, ci0, ci1, nnorb,
                                 adst, q0, q1, a0, a1, ws);
         contract_abba_alpha_range(gas, eri, gos, ci0, ci1, nnorb,
                                   adst, q0, q1, a0, a1, ws);
+        return GAS_SUCCESS;
 }
 
 #endif
@@ -2357,14 +2592,15 @@ static int contract_plan_rebuild_tasks(gas_contract_plan_t *plan)
         return GAS_SUCCESS;
 }
 
-static void contract_gas_2e_parallel_plan(gas_contract_plan_t *plan,
+static int contract_gas_2e_parallel_plan(gas_contract_plan_t *plan,
                                           const double *ci0, double *ci1,
                                           uint32_t nnorb)
 {
         const gas_space_t *gas = plan->gas;
         const double *abba_eri = plan->gos;
+        int status = GAS_SUCCESS;
 
-#pragma omp parallel
+#pragma omp parallel reduction(min:status)
         {
                 uint32_t tid = (uint32_t)omp_get_thread_num();
                 gas_contract_ws_t *ws = plan->workspace + tid;
@@ -2377,11 +2613,13 @@ static void contract_gas_2e_parallel_plan(gas_contract_plan_t *plan,
                         uint32_t a0 = plan->task[tt].a0;
                         uint32_t a1 = plan->task[tt].a1;
                         zero_alpha_range(gas, ci1, adst, q0, q1, a0, a1);
-                        contract_2e_alpha_range(gas, plan->eri, abba_eri,
-                                                ci0, ci1, nnorb, adst,
-                                                q0, q1, a0, a1, ws);
+                        int rc = contract_2e_alpha_range(
+                                gas, plan->eri, abba_eri, ci0, ci1, nnorb, adst,
+                                q0, q1, a0, a1, ws);
+                        if (rc < status) status = rc;
                 }
         }
+        return status;
 }
 #endif
 
@@ -2391,7 +2629,8 @@ int fci_contract_gas_plan_create(gas_contract_plan_t **out,
                                 const double *gos)
 {
         if (out == 0 || gas == 0 || eri == 0 || gos == 0 ||
-            gas->link_format != GAS_LINK_COMPRESSED) {
+            gas->link_format != GAS_LINK_COMPRESSED ||
+            gas->ndet > SIZE_MAX / sizeof(double)) {
                 return GAS_ERR_INVALID;
         }
         *out = 0;
@@ -2436,8 +2675,7 @@ int fci_contract_gas_plan_execute(gas_contract_plan_t *plan,
                 return GAS_ERR_MEMORY;
         }
         if (omp_get_max_threads() > 1 && plan->ntask > 1u) {
-                contract_gas_2e_parallel_plan(plan, ci0, ci1, nnorb);
-                return GAS_SUCCESS;
+                return contract_gas_2e_parallel_plan(plan, ci0, ci1, nnorb);
         }
 #endif
         if (contract_plan_resize_workspaces(plan, 1u) != GAS_SUCCESS) {

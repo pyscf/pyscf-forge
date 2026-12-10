@@ -39,6 +39,14 @@ enum {
 };
 
 static const size_t RDM_WORKSPACE_MAX_ELEMS = 67108864u;
+/* Default budget for compact panels and hit indices per workspace. */
+static const size_t RDM_AB_COMPACT_DEFAULT_SCRATCH_ELEMS = 524288u;
+/* Heuristic minimum dense work to amortize compact setup. */
+static const uint64_t RDM_AB_COMPACT_DEFAULT_MIN_LANES = 1048576u;
+/* Avoid compact setup for small operator sets. */
+static const uint32_t RDM_AB_COMPACT_MIN_OPS = 8u;
+/* Require at least a twofold reduction in alpha dot lanes. */
+static const uint32_t RDM_AB_COMPACT_MIN_SLOTS_PER_HIT = 2u;
 static size_t rdm_abba_t1_target_bytes = 16u * 1024u * 1024u;
 
 /*
@@ -102,6 +110,8 @@ struct gas_rdm_plan {
         uint16_t *active_op;
         uint32_t *active_row;
         size_t abba_t1_target_bytes;
+        size_t ab_compact_scratch_elems;
+        uint64_t ab_compact_min_lanes;
 };
 
 static int rdm_arena_reserve(rdm_workspace_t *workspace, size_t need);
@@ -309,7 +319,8 @@ static int rdm_validate(const gas_space_t *gas,
                         const double *bra, const double *ket)
 {
         if (gas == 0 || bra == 0 || ket == 0 ||
-            gas->link_format != GAS_LINK_RAW || gas->norb_tot <= 0) {
+            gas->link_format != GAS_LINK_RAW || gas->norb_tot <= 0 ||
+            gas->ndet > SIZE_MAX / sizeof(*bra)) {
                 return GAS_ERR_INVALID;
         }
         return GAS_SUCCESS;
@@ -1264,13 +1275,15 @@ static int rdm_build_alpha_hitlist(const gas_space_t *gas,
         const uint16_t *active = plan->active_op + meta->off;
         for (uint32_t i = 0; i < meta->n; i++) workspace->op_map[active[i]] = (int32_t)i;
 
-        uint32_t nhit = 0;
+        uint64_t hit_count = 0;
         for (uint32_t ia0 = 0; ia0 < ta->nsrc; ia0++) {
                 const gas_link_entry_t *row = ta->link + (size_t)ia0 * ta->nlink;
                 for (uint32_t k = 0; k < ta->nlink; k++) {
-                        if (row[k].addr >= a0 && row[k].addr < a1) nhit++;
+                        if (row[k].addr >= a0 && row[k].addr < a1) hit_count++;
                 }
         }
+        if (hit_count > UINT32_MAX) return GAS_ERR_MEMORY;
+        uint32_t nhit = (uint32_t)hit_count;
         if (rdm_hit_reserve(workspace, nhit) != GAS_SUCCESS) {
                 return GAS_ERR_MEMORY;
         }
@@ -1331,6 +1344,169 @@ static int rdm_collect_ab_pairs(const gas_space_t *gas, gas_sid_t adst,
         return GAS_SUCCESS;
 }
 
+static void rdm_pack_selected(double *packed, const double *vector,
+                              uint32_t width, uint32_t stride,
+                              const rdm_alpha_hit_t *hit, const uint32_t *index,
+                              uint32_t nh, uint32_t a0, int source)
+{
+        for (uint32_t j0 = 0; j0 < nh;) {
+                uint32_t n = nh - j0 < 32u ? nh - j0 : 32u;
+                const double *row[32];
+                double sign[32];
+                for (uint32_t j = 0; j < n; j++) {
+                        const rdm_alpha_hit_t *h = hit + index[j0 + j];
+                        row[j] = vector +
+                                (size_t)(source ? h->src_row : a0 + h->rel_addr) * stride;
+                        sign[j] = source ? (double)h->sign : 1.0;
+                }
+                for (uint32_t b0 = 0; b0 < width;) {
+                        uint32_t b1 = width - b0 < 32u ? width : b0 + 32u;
+                        for (uint32_t b = b0; b < b1; b++) {
+                                double *dst = packed + (size_t)b * nh + j0;
+                                for (uint32_t j = 0; j < n; j++) {
+                                        dst[j] = sign[j] * row[j][b];
+                                }
+                        }
+                        b0 = b1;
+                }
+                j0 += n;
+        }
+}
+
+static void rdm_ab_compact_flush(const double *src, const double *const row[8],
+                                 const uint32_t output[8], const double sign[8],
+                                 uint32_t n, uint32_t len, double *out)
+{
+        double value[8];
+        uint32_t k = 0;
+        if (n == 8u) {
+                rdm_dot8_ptrs(src, row, len, value);
+                k = 8u;
+        } else if (n >= 4u) {
+                rdm_dot4(src, row[0], row[1], row[2], row[3], len, value);
+                k = 4u;
+        }
+        if (n - k == 3u) {
+                rdm_dot3(src, row[k], row[k + 1u], row[k + 2u], len, value + k);
+        } else if (n - k == 2u) {
+                rdm_dot2(src, row[k], row[k + 1u], len, value + k);
+        } else if (n - k == 1u) {
+                value[k] = rdm_dot(src, row[k], len);
+        }
+        for (uint32_t i = 0; i < n; i++) out[output[i]] += sign[i] * value[i];
+}
+
+static uint64_t rdm_cost_add(uint64_t a, uint64_t b);
+static uint64_t rdm_cost_mul(uint64_t a, uint64_t b);
+
+static int rdm_try_compact_ab(const gas_rdm_plan_t *plan,
+                              const double *bra, const double *ket,
+                              gas_bid_t bsrc, gas_tid_t tida,
+                              const rdm_tid_pair_t *pair, uint32_t npair,
+                              uint32_t a0, uint32_t a1, double *dm2ab,
+                              rdm_workspace_t *workspace)
+{
+        const gas_space_t *gas = plan->gas;
+        const gas_block_t *bs = gas->block + bsrc;
+        uint32_t nactive = plan->table_ops[tida].n;
+        uint32_t nat = a1 - a0, nhit = workspace->alpha_hit_n;
+        uint32_t nb0 = gas->sector_nstr[bs->sb];
+        if (nhit == 0u) return 1;
+        if (nactive < RDM_AB_COMPACT_MIN_OPS ||
+            (uint64_t)nhit * RDM_AB_COMPACT_MIN_SLOTS_PER_HIT >
+                    (uint64_t)nactive * nat) return 0;
+        size_t limit = plan->ab_compact_scratch_elems;
+        size_t index_elems = (size_t)nhit / 2u + (nhit % 2u != 0u);
+        if (index_elems > limit) return 0;
+        uint64_t lanes = 0;
+        uint32_t max_nb1 = 0;
+        for (uint32_t ip = 0; ip < npair; ip++) {
+                const gas_link_table_t *tb = gas->table + pair[ip].second;
+                uint32_t nb1 = gas->sector_nstr[gas->block[pair[ip].first].sb];
+                if (max_nb1 < nb1) max_nb1 = nb1;
+                lanes = rdm_cost_add(lanes, rdm_cost_mul(
+                        rdm_cost_mul((uint64_t)nactive * nat, nb0), tb->nlink));
+        }
+        if (lanes < plan->ab_compact_min_lanes) return 0;
+        if (rdm_op_map_reserve(workspace, (size_t)3u * nactive + 1u) != GAS_SUCCESS) return 0;
+        /* Reuse the map for uint32_t counts, offsets and cursors. */
+        uint32_t *count = (uint32_t *)workspace->op_map;
+        uint32_t *start = count + nactive;
+        uint32_t *next = start + nactive + 1u;
+        memset(count, 0, (size_t)nactive * sizeof(*count));
+        for (uint32_t i = 0; i < nhit; i++) count[workspace->alpha_hit[i].op_index]++;
+        uint32_t max_hits = 0;
+        start[0] = 0;
+        for (uint32_t i = 0; i < nactive; i++) {
+                if (max_hits < count[i]) max_hits = count[i];
+                start[i + 1u] = start[i] + count[i];
+                next[i] = start[i];
+        }
+        if ((size_t)max_nb1 > SIZE_MAX / max_hits) return 0;
+        size_t dst_elems = (size_t)max_nb1 * max_hits;
+        if (dst_elems > limit || index_elems > limit - dst_elems) return 0;
+        size_t room = (limit - dst_elems - index_elems) / max_hits;
+        uint32_t beta_tile = nb0;
+        if (room < nb0) {
+                if (npair != 1u || room == 0u) return 0;
+                beta_tile = (uint32_t)room;
+        }
+        size_t src_elems = (size_t)beta_tile * max_hits;
+        /* Reserve scratch before updating this batch. */
+        if (rdm_arena_reserve(workspace, src_elems + dst_elems + index_elems) != GAS_SUCCESS)
+                return 0;
+        double *src_t = workspace->arena;
+        double *dst_t = src_t + src_elems;
+        /* Hit indices occupy the aligned tail of the double arena. */
+        uint32_t *index = (uint32_t *)(dst_t + dst_elems);
+        for (uint32_t i = 0; i < nhit; i++) {
+                uint32_t op = workspace->alpha_hit[i].op_index;
+                index[next[op]++] = i;
+        }
+        const uint32_t *active_row = plan->active_row + plan->table_ops[tida].off;
+        uint32_t norb = (uint32_t)gas->norb_tot;
+        for (uint32_t io = 0; io < nactive; io++) {
+                uint32_t nh = count[io];
+                if (nh == 0u) continue;
+                const uint32_t *selected = index + start[io];
+                for (uint32_t b0 = 0; b0 < nb0;) {
+                        uint32_t b1 = nb0 - b0 < beta_tile ? nb0 : b0 + beta_tile;
+                        rdm_pack_selected(src_t, ket + bs->offset + b0, b1 - b0,
+                                           nb0, workspace->alpha_hit, selected, nh, a0, 1);
+                        for (uint32_t ip = 0; ip < npair; ip++) {
+                                const gas_block_t *bd = gas->block + pair[ip].first;
+                                const gas_link_table_t *tb = gas->table + pair[ip].second;
+                                uint32_t nb1 = gas->sector_nstr[bd->sb];
+                                if (b0 == 0u || npair != 1u) {
+                                        rdm_pack_selected(dst_t, bra + bd->offset, nb1,
+                                                           nb1, workspace->alpha_hit,
+                                                           selected, nh, a0, 0);
+                                }
+                                for (uint32_t ib = b0; ib < b1; ib++) {
+                                        const gas_link_entry_t *link = tb->link + (size_t)ib * tb->nlink;
+                                        for (uint32_t k = 0; k < tb->nlink;) {
+                                                const double *row[8];
+                                                uint32_t output[8];
+                                                double sign[8];
+                                                uint32_t n = tb->nlink - k < 8u ? tb->nlink - k : 8u;
+                                                for (uint32_t j = 0; j < n; j++) {
+                                                        const gas_link_entry_t *e = link + k + j;
+                                                        row[j] = dst_t + (size_t)e->addr * nh;
+                                                        output[j] = active_row[io] + rdm_op(e, norb);
+                                                        sign[j] = (double)e->sign;
+                                                }
+                                                rdm_ab_compact_flush(src_t + (size_t)(ib - b0) * nh,
+                                                        row, output, sign, n, nh, dm2ab);
+                                                k += n;
+                                        }
+                                }
+                        }
+                        b0 = b1;
+                }
+        }
+        return 1;
+}
+
 static int rdm2_ab_batch_tiled(const gas_rdm_plan_t *plan,
                                const double *bra, const double *ket,
                                gas_bid_t bsrc, gas_tid_t tida,
@@ -1347,10 +1523,10 @@ static int rdm2_ab_batch_tiled(const gas_rdm_plan_t *plan,
         if (nactive == 0u || nat == 0u || nb0 == 0u || npair == 0u) {
                 return GAS_SUCCESS;
         }
-        if (rdm_build_alpha_hitlist(gas, plan, tida, a0, a1,
-                                    workspace) != GAS_SUCCESS) {
-                return GAS_ERR_MEMORY;
-        }
+        int status = rdm_build_alpha_hitlist(gas, plan, tida, a0, a1, workspace);
+        if (status != GAS_SUCCESS) return status;
+        if (rdm_try_compact_ab(plan, bra, ket, bsrc, tida, pair, npair,
+                               a0, a1, dm2ab, workspace)) return GAS_SUCCESS;
 
         uint32_t btile = rdm_abba_beta_tile(nb0, nactive, nat,
                                             plan->abba_t1_target_bytes);
@@ -1464,7 +1640,7 @@ static int rdm2_ab_batch_tiled(const gas_rdm_plan_t *plan,
         return GAS_SUCCESS;
 }
 
-static void rdm2_ab_task(const gas_rdm_plan_t *plan,
+static int rdm2_ab_task(const gas_rdm_plan_t *plan,
                          const double *bra, const double *ket,
                          const rdm_task_t *task, double *dm2ab,
                          rdm_workspace_t *workspace)
@@ -1498,10 +1674,11 @@ static void rdm2_ab_task(const gas_rdm_plan_t *plan,
                                 continue;
                         }
                         if (npair == 0u) continue;
-                        if (rdm2_ab_batch_tiled(
+                        int status = rdm2_ab_batch_tiled(
                                 plan, bra, ket, bsrc, tida,
                                 workspace->pair, npair, a0, a1,
-                                dm2ab, workspace) != GAS_SUCCESS) {
+                                dm2ab, workspace);
+                        if (status == GAS_ERR_MEMORY) {
                                 for (uint32_t ip = 0; ip < npair; ip++) {
                                         rdm2_ab_path_fallback(
                                                 gas, bra, ket, bsrc,
@@ -1509,12 +1686,15 @@ static void rdm2_ab_task(const gas_rdm_plan_t *plan,
                                                 tida, workspace->pair[ip].second,
                                                 a0, a1, dm2ab);
                                 }
+                        } else if (status != GAS_SUCCESS) {
+                                return status;
                         }
                 }
         }
+        return GAS_SUCCESS;
 }
 
-static void rdm12_task_accumulate(const gas_rdm_plan_t *plan,
+static int rdm12_task_accumulate(const gas_rdm_plan_t *plan,
                                   const double *bra, const double *ket,
                                   const rdm_task_t *task,
                                   rdm_workspace_t *workspace,
@@ -1530,8 +1710,10 @@ static void rdm12_task_accumulate(const gas_rdm_plan_t *plan,
         rdm1_alpha_task(gas, bra, ket, task, dm1a);
         rdm1_beta_task(gas, bra, ket, task, dm1b);
         rdm2_aa_task(gas, bra, ket, task, dm2aa);
-        rdm2_ab_task(plan, bra, ket, task, dm2ab, workspace);
+        int status = rdm2_ab_task(plan, bra, ket, task, dm2ab, workspace);
+        if (status != GAS_SUCCESS) return status;
         rdm2_bb_task(gas, bra, ket, task, dm2bb, workspace);
+        return GAS_SUCCESS;
 }
 
 static uint64_t rdm_cost_add(uint64_t a, uint64_t b)
@@ -1718,7 +1900,7 @@ static rdm_task_t *rdm_build_tasks(const gas_space_t *gas, uint32_t nthread,
 
                 for (uint32_t q = 0; q < row.n; q++) {
                         uint64_t w = block_cost[row.off + q];
-                        uint64_t want64 = (w + target - 1u) / target;
+                        uint64_t want64 = w / target + (w % target != 0u);
                         uint32_t by_rows = (na + RDM_MIN_ALPHA_TILE - 1u) /
                                            RDM_MIN_ALPHA_TILE;
                         uint32_t split = want64 > UINT32_MAX ?
@@ -2053,8 +2235,9 @@ static int rdm12_tasks_serial(gas_rdm_plan_t *plan,
         memset(workspace->data, 0, local_size * sizeof(*workspace->data));
         workspace->alpha_hit_n = 0u;
         for (uint32_t tt = 0; tt < plan->ntask; tt++) {
-                rdm12_task_accumulate(plan, bra, ket, plan->task + tt,
-                                      workspace, n1, n2);
+                int status = rdm12_task_accumulate(plan, bra, ket, plan->task + tt,
+                                                   workspace, n1, n2);
+                if (status != GAS_SUCCESS) return status;
         }
         const double *local = workspace->data;
         memcpy(dm1a, local, n1 * sizeof(*dm1a));
@@ -2104,7 +2287,7 @@ static void rdm1_parallel(gas_rdm_plan_t *plan,
         }
 }
 
-static void rdm12_parallel(gas_rdm_plan_t *plan,
+static int rdm12_parallel(gas_rdm_plan_t *plan,
                            const double *bra, const double *ket,
                            double *dm1a, double *dm1b,
                            double *dm2aa, double *dm2ab, double *dm2bb,
@@ -2112,8 +2295,9 @@ static void rdm12_parallel(gas_rdm_plan_t *plan,
 {
         uint32_t active_threads = 1u;
         size_t local_size = 2u * n1 + 3u * n2;
+        int status = GAS_SUCCESS;
 
-#pragma omp parallel shared(active_threads)
+#pragma omp parallel shared(active_threads) reduction(min:status)
         {
                 uint32_t tid = (uint32_t)omp_get_thread_num();
                 rdm_workspace_t *workspace = plan->workspace + tid;
@@ -2125,9 +2309,10 @@ static void rdm12_parallel(gas_rdm_plan_t *plan,
 #pragma omp barrier
 #pragma omp for schedule(dynamic, 1)
                 for (int64_t tt = 0; tt < (int64_t)plan->ntask; tt++) {
-                        rdm12_task_accumulate(plan, bra, ket,
-                                              plan->task + tt, workspace,
-                                              n1, n2);
+                        int task_status = rdm12_task_accumulate(plan, bra, ket,
+                                                               plan->task + tt, workspace,
+                                                               n1, n2);
+                        if (task_status < status) status = task_status;
                 }
 #pragma omp for schedule(static)
                 for (int64_t i = 0; i < (int64_t)n1; i++) {
@@ -2154,21 +2339,26 @@ static void rdm12_parallel(gas_rdm_plan_t *plan,
                         dm2bb[i] = bb;
                 }
         }
+        if (status != GAS_SUCCESS) return status;
         uint32_t norb = (uint32_t)plan->gas->norb_tot;
         reorder_same_spin(dm2aa, dm1a, norb);
         reorder_same_spin(dm2bb, dm1b, norb);
+        return GAS_SUCCESS;
 }
 #endif
 
 int fci_rdm_gas_plan_create(gas_rdm_plan_t **out, const gas_space_t *gas)
 {
         if (out == 0 || gas == 0 || gas->link_format != GAS_LINK_RAW ||
-            gas->norb_tot <= 0) return GAS_ERR_INVALID;
+            gas->norb_tot <= 0 ||
+            gas->ndet > SIZE_MAX / sizeof(double)) return GAS_ERR_INVALID;
         *out = 0;
         gas_rdm_plan_t *plan = calloc(1, sizeof(*plan));
         if (plan == 0) return GAS_ERR_MEMORY;
         plan->gas = gas;
         plan->abba_t1_target_bytes = rdm_abba_t1_target_bytes;
+        plan->ab_compact_scratch_elems = RDM_AB_COMPACT_DEFAULT_SCRATCH_ELEMS;
+        plan->ab_compact_min_lanes = RDM_AB_COMPACT_DEFAULT_MIN_LANES;
         int status = rdm_plan_build_active_ops(plan);
         if (status != GAS_SUCCESS) {
                 fci_rdm_gas_plan_free(plan);
@@ -2179,6 +2369,18 @@ int fci_rdm_gas_plan_create(gas_rdm_plan_t **out, const gas_space_t *gas)
                 return GAS_ERR_MEMORY;
         }
         *out = plan;
+        return GAS_SUCCESS;
+}
+
+int fci_rdm_gas_plan_set_ab_compact_limits(gas_rdm_plan_t *plan,
+                                         uint64_t scratch_elems,
+                                         uint64_t min_lanes)
+{
+        if (plan == 0 || scratch_elems > SIZE_MAX / sizeof(double)) {
+                return GAS_ERR_INVALID;
+        }
+        plan->ab_compact_scratch_elems = (size_t)scratch_elems;
+        plan->ab_compact_min_lanes = min_lanes;
         return GAS_SUCCESS;
 }
 
@@ -2233,9 +2435,8 @@ int fci_rdm_gas_plan_make_rdm12s(gas_rdm_plan_t *plan,
                                                local_size) != GAS_SUCCESS) {
                         return GAS_ERR_MEMORY;
                 }
-                rdm12_parallel(plan, bra, ket, dm1a, dm1b,
-                               dm2aa, dm2ab, dm2bb, n1, n2);
-                return GAS_SUCCESS;
+                return rdm12_parallel(plan, bra, ket, dm1a, dm1b,
+                                       dm2aa, dm2ab, dm2bb, n1, n2);
         }
 #endif
         return rdm12_tasks_serial(plan, bra, ket, dm1a, dm1b,

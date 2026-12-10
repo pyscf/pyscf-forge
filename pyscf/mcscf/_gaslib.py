@@ -23,6 +23,9 @@ import os
 from pathlib import Path
 
 
+# Increment for incompatible changes to the GAS C/Python ABI.
+GAS_ABI_VERSION = 1
+
 GAS_SUCCESS = 0
 GAS_ERR_INVALID = -1
 GAS_ERR_MEMORY = -2
@@ -38,7 +41,7 @@ gas_tid_t = ctypes.c_uint32
 
 class GasBlock(ctypes.Structure):
     _fields_ = [
-        ("offset", ctypes.c_uint32),
+        ("offset", ctypes.c_uint64),
         ("sa", gas_sid_t),
         ("sb", gas_sid_t),
     ]
@@ -102,7 +105,7 @@ class GasSpaceStruct(ctypes.Structure):
         ("start", ctypes.POINTER(ctypes.c_int)),
         ("na", ctypes.c_int),
         ("nb", ctypes.c_int),
-        ("ndet", ctypes.c_uint32),
+        ("ndet", ctypes.c_uint64),
         ("nsector", ctypes.c_uint16),
         ("sector_padding", ctypes.c_uint16),
         ("sector_nstr", ctypes.POINTER(ctypes.c_uint32)),
@@ -134,6 +137,24 @@ class GasMemoryReport(ctypes.Structure):
 
 def double_ptr(array):
     return array.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+
+
+def _check_abi_version(lib):
+    try:
+        get_version = lib.gas_get_abi_version
+    except AttributeError:
+        pass
+    else:
+        get_version.argtypes = []
+        get_version.restype = ctypes.c_uint32
+        if get_version() == GAS_ABI_VERSION:
+            return
+    raise RuntimeError(
+        "Incompatible libfci_gas.so ABI:\n"
+        f"  Expected ABI version: {GAS_ABI_VERSION}\n"
+        f"  Library: {lib._name}\n"
+        "  Please rebuild pyscf-forge to match the Python interface."
+    )
 
 
 def _configure_library(lib):
@@ -171,7 +192,12 @@ def _configure_library(lib):
     lib.gas_str2addr_sector.restype = ctypes.c_uint32
 
     lib.gas_block_ndet.argtypes = [gas_p, gas_bid_t]
-    lib.gas_block_ndet.restype = ctypes.c_uint32
+    lib.gas_block_ndet.restype = ctypes.c_uint64
+
+    lib.gas_det_addr.argtypes = [
+        gas_p, gas_bid_t, ctypes.c_uint32, ctypes.c_uint32,
+    ]
+    lib.gas_det_addr.restype = ctypes.c_uint64
 
     lib.fci_make_hdiag_gas.argtypes = [gas_p, double_p, double_p, double_p]
     lib.fci_make_hdiag_gas.restype = ctypes.c_int
@@ -194,6 +220,9 @@ def _configure_library(lib):
 
     lib.fci_contract_gas_plan_free.argtypes = [ctypes.c_void_p]
     lib.fci_contract_gas_plan_free.restype = None
+
+    lib.fci_contract_gas_plan_workspace_bytes.argtypes = [ctypes.c_void_p]
+    lib.fci_contract_gas_plan_workspace_bytes.restype = ctypes.c_uint64
 
     lib.fci_rdm_gas_plan_create.argtypes = [rdm_plan_pp, gas_p]
     lib.fci_rdm_gas_plan_create.restype = ctypes.c_int
@@ -256,6 +285,7 @@ def load_library(path=None, reload=False):
             from pyscf import lib as pyscf_lib
             lib = pyscf_lib.load_library("libfci_gas")
 
+    _check_abi_version(lib)
     lib = _configure_library(lib)
     if path is None:
         _LIB = lib
