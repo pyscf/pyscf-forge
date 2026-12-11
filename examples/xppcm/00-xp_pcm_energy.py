@@ -22,7 +22,7 @@ from pyscf.xppcm import Rahm, get_cavity_volume_atom, get_e_rep
 mol = gto.M(atom='Be 0 0 0', basis='cc-pvtz', verbose=0)
 
 # XP-PCM parameters at a cavity scaling factor f = 0.9 in cyclohexane.
-# z and eps are normally derived from the cavity volume with get_z/get_eps,
+# z and eps are normally derived with get_scaling_factor, get_z and get_eps,
 # see 01-pressure_from_volume_scan.py; here they are given directly.
 f_vdw = 0.9
 scaled_radii = Rahm * f_vdw   # cavity radii in Bohr, indexed by nuclear charge
