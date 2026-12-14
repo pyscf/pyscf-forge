@@ -19,18 +19,18 @@ post-HF gradients built on one include the XPCav terms.
 
 from pyscf import gto, scf, cc, ci, mcscf
 from pyscf import xppcm
-from pyscf.xppcm import (Rahm, get_z0, get_z, get_eps, get_cavity_volume_atom,
-                         get_e_rep, calculate_analytical_pressure)
+from pyscf.xppcm import (Rahm, get_scaling_factor, get_z0, get_z, get_eps,
+                         get_cavity_volume_atom, get_e_rep, calculate_analytical_pressure)
 
 mol = gto.M(atom='Be 0 0 0', basis='cc-pvtz', verbose=0)
 
 # Cyclohexane, cavity scaled to f = 0.90 relative to the f_0 = 1.30 reference
 z0 = get_z0(36, 0.7781, 84.1595)
-volume_0 = get_cavity_volume_atom(mol, Rahm * 1.30)
+s = get_scaling_factor(mol, 1.30, 0.90, Rahm)
 radii = Rahm * 0.90
 vc = get_cavity_volume_atom(mol, radii)
-z = get_z(vc, volume_0, z0)
-eps = get_eps(vc, volume_0, 2.0165)
+z = get_z(s, z0)
+eps = get_eps(s, 2.0165)
 
 #
 # 1. Pauli repulsion only

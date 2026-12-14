@@ -19,7 +19,7 @@ import numpy as np
 from pyscf import gto, scf, cc, mcscf
 from pyscf.solvent import pcm
 from pyscf import xppcm
-from pyscf.xppcm import (Rahm, get_z0, get_z, get_eps, get_cavity_volume,
+from pyscf.xppcm import (Rahm, get_scaling_factor, get_z0, get_z, get_eps, get_cavity_volume,
                          get_cavity_volume_atom, calculate_analytical_pressure,
                          get_e_rep)
 from pyscf.xppcm.xppcm import EH_BOHR3_TO_GPA
@@ -33,27 +33,27 @@ F_0 = 1.30
 
 
 def setUpModule():
-    global mol_be, mol_h2, volume_0
+    global mol_be, mol_h2
     mol_be = gto.M(atom='Be 0 0 0', basis='cc-pvdz', verbose=0)
     mol_h2 = gto.M(atom='H 0 0 0; H 0 0 0.74', basis='cc-pvdz', verbose=0)
-    volume_0 = get_cavity_volume_atom(mol_be, Rahm * F_0)
 
 
 def tearDownModule():
-    global mol_be, mol_h2, volume_0
-    del mol_be, mol_h2, volume_0
+    global mol_be, mol_h2
+    del mol_be, mol_h2
 
 
 def be_xp(f, with_pcm=False, conv_tol=1e-11):
     '''RHF with XP (and optionally IEF-PCM) for Be at cavity scaling f.'''
     radii = Rahm * f
     vc = get_cavity_volume_atom(mol_be, radii)
-    z = get_z(vc, volume_0, Z0)
+    s = get_scaling_factor(mol_be, F_0, f, Rahm)
+    z = get_z(s, Z0)
     mf = scf.RHF(mol_be).XP(z=z, radii_table=radii)
     if with_pcm:
         mf = mf.PCM()
         mf.with_solvent.method = 'IEF-PCM'
-        mf.with_solvent.eps = get_eps(vc, volume_0, EPS_0)
+        mf.with_solvent.eps = get_eps(s, EPS_0)
         mf.with_solvent.radii_table = radii
     mf.conv_tol = conv_tol
     mf.kernel()
@@ -90,11 +90,17 @@ class KnownValues(unittest.TestCase):
                                get_cavity_volume_atom(mol_be, radii), 9)
 
     def test_z_and_eps_scaling(self):
-        self.assertAlmostEqual(get_z(volume_0, volume_0, Z0), Z0, 12)
-        self.assertAlmostEqual(get_eps(volume_0, volume_0, EPS_0), EPS_0, 12)
-        # s = (V/V0)^(1/3) = 1/2:  z = z0 s^-(3+eta),  eps - 1 = (eps0 - 1) s^-3
-        self.assertAlmostEqual(get_z(volume_0 / 8, volume_0, Z0, eta=6), Z0 * 2**9, 10)
-        self.assertAlmostEqual(get_eps(volume_0 / 8, volume_0, EPS_0), 1 + (EPS_0 - 1) * 8, 10)
+        self.assertAlmostEqual(get_z(1.0, Z0), Z0, 12)
+        self.assertAlmostEqual(get_eps(1.0, EPS_0), EPS_0, 12)
+        # s = 1/2:  z = z0 s^-(3+eta),  eps - 1 = (eps0 - 1) s^-3
+        self.assertAlmostEqual(get_z(0.5, Z0, eta=6), Z0 * 2**9, 10)
+        self.assertAlmostEqual(get_eps(0.5, EPS_0), 1 + (EPS_0 - 1) * 8, 10)
+        # s = (V_c(f) / V_c(f_0))^(1/3) on one geometry; f / f_0 for a single sphere
+        self.assertAlmostEqual(get_scaling_factor(mol_be, F_0, F_0 / 2, Rahm), 0.5, 12)
+        s = get_scaling_factor(mol_h2, F_0, np.array([F_0, 0.9]), Rahm)
+        self.assertAlmostEqual(s[0], 1.0, 12)
+        self.assertAlmostEqual(s[1]**3, get_cavity_volume(mol_h2, Rahm * 0.9)
+                               / get_cavity_volume(mol_h2, Rahm * F_0), 12)
 
     def test_xp_scf_energy(self):
         mf_vac = scf.RHF(mol_be).run(conv_tol=1e-11)
@@ -132,6 +138,33 @@ class KnownValues(unittest.TestCase):
             terms['total'],
             terms['repulsion'] + terms['surface'] + terms['polarisation'] + terms['dielectric'], 9)
         self.assertNotEqual(terms['polarisation'], 0.0)
+
+    def test_analytical_pressure_reference_geometry(self):
+        # z and eps follow s(f) of the reference (equilibrium) cavity, while
+        # the pressure is evaluated at a stretched geometry.
+        mol_h2_stretched = gto.M(atom='H 0 0 0; H 0 0 1.10', basis='cc-pvdz', verbose=0)
+        def run(f):
+            s = get_scaling_factor(mol_h2, F_0, f, Rahm)
+            radii = Rahm * f
+            # grid_level 9 to avoid hard cut numerical issues in FD
+            mf = scf.RHF(mol_h2_stretched).XP(z=get_z(s, Z0), radii_table=radii, grid_level=9).PCM()
+            mf.with_solvent.method = 'IEF-PCM'
+            mf.with_solvent.eps = get_eps(s, EPS_0)
+            mf.with_solvent.radii_table = radii
+            mf.conv_tol = 1e-11
+            mf.kernel()
+            return mf, get_cavity_volume(mol_h2_stretched, radii)
+
+        f, h = 0.9, 0.005
+        mf, vc = run(f)
+        (mfp, vp), (mfm, vm) = run(f + h), run(f - h)
+        p_num = -(mfp.e_tot - mfm.e_tot) / (vp - vm) * EH_BOHR3_TO_GPA
+        p_ref = calculate_analytical_pressure(mf, vc, mol_ref=mol_h2)
+        p_cur = calculate_analytical_pressure(mf, vc)
+        self.assertAlmostEqual(p_ref, p_num, delta=0.1)
+        self.assertGreater(abs(p_cur - p_num), 0.3)
+        # the current geometry as its own reference changes nothing
+        self.assertAlmostEqual(calculate_analytical_pressure(mf, vc, mol_ref=mol_h2_stretched), p_cur, 9)
 
     def test_pol_derivatives_vs_finite_difference(self):
         mf, _ = be_xp(0.94, with_pcm=True)

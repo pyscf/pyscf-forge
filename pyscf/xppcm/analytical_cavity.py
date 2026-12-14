@@ -28,10 +28,8 @@ from scipy.optimize import linprog
 
 def union_of_spheres_volume(coords, radii):
     """
-    Exact analytical volume of a union of spheres (the van der Waals cavity)
-    using a decomposition via power diagrams. Based on (but not exactly
-    following) the approach of Cazals et al., Computing the volume of a union
-    of balls: A certified algorithm. ACM Trans. Math. Softw. 38, 3:1-3:20 (2011).
+    Exact analytical volume of a union of spheres (the van der Waals cavity).
+    See union_of_spheres.
 
     Parameters
     ----------
@@ -45,6 +43,36 @@ def union_of_spheres_volume(coords, radii):
     float
         Volume in Bohr^3.
     """
+    return union_of_spheres(coords, radii)[0]
+
+def union_of_spheres(coords, radii):
+    """
+    Exact volume of a union of spheres (the van der Waals cavity) and the
+    exposed area of each sphere, from one decomposition via power diagrams.
+    Based on (but not exactly following) the approach of Cazals et al.,
+    Computing the volume of a union of balls: A certified algorithm. ACM
+    Trans. Math. Softw. 38, 3:1-3:20 (2011).
+
+    The exposed area of a sphere is the part of its surface on the boundary
+    of the union, zero for a sphere inside others. The derivative of the
+    volume with respect to a common scaling f of the radii is
+    dV/df = sum_i R_i^0 S_i (eq. 13 of Cammi, Chen & Rahm, J. Comput. Chem.
+    2018), so that dln V/dln f = sum_i R_i S_i / V.
+
+    Parameters
+    ----------
+    coords : array, shape (n, 3)
+        Sphere centres (Bohr).
+    radii : array, shape (n,)
+        Sphere radii (Bohr), all positive.
+
+    Returns
+    -------
+    float
+        Volume in Bohr^3.
+    array, shape (n,)
+        Exposed areas in Bohr^2.
+    """
     coords = np.asarray(coords, dtype=float)
     radii = np.asarray(radii, dtype=float).reshape(-1)
     if coords.shape != (radii.size, 3):
@@ -54,6 +82,7 @@ def union_of_spheres_volume(coords, radii):
         raise ValueError("All radii must be positive.")
 
     total_volume = 0.0
+    areas = np.zeros(len(coords))
 
     for i in range(len(coords)): # For each atom i:
         # Get radical planes between atom i and all other atoms
@@ -131,6 +160,7 @@ def union_of_spheres_volume(coords, radii):
             is_center_inside = np.all(signed_dists <= 1e-8)
             omega_S = (4.0 * np.pi if is_center_inside else 0.0) - omega_P_total
             area_S_exact = (r_i**2) * omega_S
+            areas[i] = area_S_exact
             # Volume contribution from the spherical cap (generalised pyramid formula)
             C_i_volume += (r_i * area_S_exact) / 3.0
             # Total contribution from atom i:
@@ -143,7 +173,7 @@ def union_of_spheres_volume(coords, radii):
                 RuntimeWarning, stacklevel=2)
             continue
 
-    return total_volume
+    return total_volume, areas
 
 def _solid_angle_triangle(R1, R2, R3):
     """

@@ -9,7 +9,8 @@ Pressure from a cavity-volume scan, three ways.
 In XP-PCM the pressure is the derivative of the electronic free energy with
 respect to the cavity volume, p = -dG/dV_c.  The cavity is shrunk by scaling
 the van der Waals radii with a factor f, and the barrier height z and the
-dielectric constant eps follow the volume (get_z, get_eps).
+dielectric constant eps follow the cavity scaling factor
+s = (V_c(f) / V_c(f_0))^(1/3) (get_scaling_factor, get_z, get_eps).
 
 The pressure can then be obtained
   1. by fitting G(V_c) to an equation of state (calculate_fitted_pressure),
@@ -22,7 +23,8 @@ The pressure can then be obtained
 import numpy as np
 from pyscf import gto, dft
 from pyscf import xppcm
-from pyscf.xppcm import (Rahm, get_z0, get_z, get_eps, get_cavity_volume_atom,
+from pyscf.xppcm import (Rahm, get_scaling_factor, get_z0, get_z, get_eps,
+                         get_cavity_volume_atom,
                          calculate_fitted_pressure, calculate_numerical_pressure,
                          calculate_analytical_pressure)
 
@@ -37,16 +39,16 @@ z0 = get_z0(solvent_num_valence_elec, solvent_density, solvent_molar_mass)
 
 # Reference (ambient-pressure) cavity: f = 1.30
 f_0 = 1.30
-volume_0 = get_cavity_volume_atom(mol, Rahm * f_0)
 
 f_values = np.arange(1.20, 0.79, -0.05)
+s_values = get_scaling_factor(mol, f_0, f_values, Rahm)
 
 volumes, energies, p_analytical, p_terms = [], [], [], []
-for f in f_values:
+for f, s in zip(f_values, s_values):
     radii = Rahm * f
     vc = get_cavity_volume_atom(mol, radii)
-    z = get_z(vc, volume_0, z0)
-    eps = get_eps(vc, volume_0, eps_0)
+    z = get_z(s, z0)
+    eps = get_eps(s, eps_0)
 
     mf = dft.RKS(mol, xc='pbe0').XP(z=z, radii_table=radii).PCM()
     mf.with_solvent.method = 'IEF-PCM'
