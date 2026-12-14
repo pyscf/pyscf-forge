@@ -139,6 +139,34 @@ class KnownValues(unittest.TestCase):
             terms['repulsion'] + terms['surface'] + terms['polarisation'] + terms['dielectric'], 9)
         self.assertNotEqual(terms['polarisation'], 0.0)
 
+    def test_analytical_pressure_reference_geometry(self):
+        # z and eps follow s(f) of the reference (equilibrium) cavity, while
+        # the pressure is evaluated at a stretched geometry.
+        mol_h2_stretched = gto.M(atom='H 0 0 0; H 0 0 1.10', basis='cc-pvdz', verbose=0)
+        
+        def run(f):
+            s = get_scaling_factor(mol_h2, F_0, f, Rahm)
+            radii = Rahm * f
+            # grid_level 9 to avoid hard cut numerical issues in FD
+            mf = scf.RHF(mol_h2_stretched).XP(z=get_z(s, Z0), radii_table=radii, grid_level=9).PCM()
+            mf.with_solvent.method = 'IEF-PCM'
+            mf.with_solvent.eps = get_eps(s, EPS_0)
+            mf.with_solvent.radii_table = radii
+            mf.conv_tol = 1e-11
+            mf.kernel()
+            return mf, get_cavity_volume(mol_h2_stretched, radii)
+
+        f, h = 0.9, 0.005
+        mf, vc = run(f)
+        (mfp, vp), (mfm, vm) = run(f + h), run(f - h)
+        p_num = -(mfp.e_tot - mfm.e_tot) / (vp - vm) * EH_BOHR3_TO_GPA
+        p_ref = calculate_analytical_pressure(mf, vc, mol_ref=mol_h2)
+        p_cur = calculate_analytical_pressure(mf, vc)
+        self.assertAlmostEqual(p_ref, p_num, delta=0.1)
+        self.assertGreater(abs(p_cur - p_num), 0.3)
+        # the current geometry as its own reference changes nothing
+        self.assertAlmostEqual(calculate_analytical_pressure(mf, vc, mol_ref=mol_h2_stretched), p_cur, 9)
+
     def test_pol_derivatives_vs_finite_difference(self):
         mf, _ = be_xp(0.94, with_pcm=True)
         pcmobj = mf.with_solvent
