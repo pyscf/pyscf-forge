@@ -143,7 +143,6 @@ class KnownValues(unittest.TestCase):
         # z and eps follow s(f) of the reference (equilibrium) cavity, while
         # the pressure is evaluated at a stretched geometry.
         mol_h2_stretched = gto.M(atom='H 0 0 0; H 0 0 1.10', basis='cc-pvdz', verbose=0)
-        
         def run(f):
             s = get_scaling_factor(mol_h2, F_0, f, Rahm)
             radii = Rahm * f
