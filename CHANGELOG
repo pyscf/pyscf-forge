@@ -5,6 +5,7 @@ PySCF-Forge (unreleased)
     decorators for SCF, analytical pressures for SCF and post-HF methods, XPCav nuclear gradients
   - Localized active space methods: LASCI, LASSCF, LAS-PDFT; LASSCF nuclear gradients (of the
     state-averaged energy, for state-averaged LASSCF)
+  - MK-DIIS (model-kernel corrected DIIS) SCF accelerator for RHF, RKS, UHF and UKS
 
 
 PySCF-Forge 1.1.1 (2026-03-15)
