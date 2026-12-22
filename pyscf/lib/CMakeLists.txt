@@ -81,7 +81,7 @@ endif (MKL)
 #link_directories ($ENV{LD_LIBRARY_PATH})
 
 find_package(BLAS REQUIRED)
-#find_package (LAPACK REQUIRED)
+find_package (LAPACK REQUIRED)
 
 # OpenMP
 set(OPENMP_C_PROPERTIES "")
@@ -248,4 +248,17 @@ else()
 
 endif()
 
+# RT-TDDFT
+add_custom_target(make_libpp01 ALL
+    COMMAND make
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/rttddft/libpp01
+    COMMENT "Building libpp01.so using existing Makefile"
+)
+
+add_custom_command(TARGET make_libpp01 POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E echo "Moving .so files to parent directory"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            ${CMAKE_SOURCE_DIR}/rttddft/libpp01/*.so
+            ${CMAKE_SOURCE_DIR}/
+)
 add_subdirectory(mcscf)
