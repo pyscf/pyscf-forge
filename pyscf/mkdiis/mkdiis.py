@@ -135,7 +135,7 @@ class _MKDIIS:
         obj = lib.view(self, lib.drop_class(self.__class__, _MKDIIS))
         for key in ('_mk_kernel', '_mk_dbar', '_mk_gnorm'):
             obj.__dict__.pop(key, None)
-        for key in self._keys:
+        for key in _MKDIIS._keys:
             obj.__dict__.pop(key, None)
         return obj
 

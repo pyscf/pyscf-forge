@@ -125,6 +125,11 @@ class KnownValues(unittest.TestCase):
         self.assertEqual(plain.__class__, dft.rks.RKS)
         self.assertFalse(hasattr(plain, 'mk_model'))
 
+        df_mf = mkdiis.mkdiis(dft.RKS(mol_water, xc='pbe')).density_fit().undo_mkdiis()
+        self.assertTrue(hasattr(df_mf, 'with_df'))
+        self.assertFalse(hasattr(df_mf, 'mk_model'))
+        self.assertAlmostEqual(df_mf.run().e_tot, dft.RKS(mol_water, xc='pbe').density_fit().run().e_tot, 9)
+
     def test_unsupported(self):
         mol = gto.M(atom='O 0 0 0; O 0 0 1.21', basis='6-31g', spin=2, verbose=0)
         with self.assertRaises(NotImplementedError):
