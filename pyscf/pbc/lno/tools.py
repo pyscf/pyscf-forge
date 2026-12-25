@@ -1,6 +1,8 @@
 import sys
 import numpy as np
-from functools import reduce
+from functools import cached_property, reduce
+
+from scipy.spatial import cKDTree
 
 from pyscf.pbc.df.df import _load3c
 from pyscf.ao2mo import _ao2mo
@@ -13,13 +15,26 @@ from pyscf import __config__
 MINAO = getattr(__config__, 'lo_iao_minao', 'minao')
 
 
-def k2s_scf(kmf, fock_imag_tol=1e-6):
+def get_k2s_phase(cell, kpts, kmesh=None, wrap_around=False):
+    r''' Unitary phase matrix U(R,k) of k2gamma.get_phase, without building the supercell.
+    '''
+    if kmesh is None:
+        kmesh = k2gamma.kpts_to_kmesh(cell, kpts)
+    r_vec_abs = k2gamma.translation_vectors_for_kmesh(cell, kmesh, wrap_around)
+    return np.exp(1j * np.dot(r_vec_abs, np.asarray(kpts).T)) / np.sqrt(len(r_vec_abs))
+
+
+def k2s_scf(kmf, fock_imag_tol=1e-6, kmesh=None):
     r''' Supercell RHF object from a k-point RHF one.
 
     The supercell Fock is diagonalized by canonical orthogonalization, as in the SCF. If
     pyscf.scf.hf.remove_overlap_zero_eigenvalue is set, the overlap eigenvectors with
     eigenvalue <= pyscf.scf.hf.overlap_zero_eigenvalue_threshold are dropped and the
     supercell has fewer MOs than AOs.
+
+    kmesh is the k-point mesh of kmf, e.g. [8,1,1]. If None, it is inferred from
+    kmf.kpts. Pass it for long meshes, where the inference can return a smaller
+    mesh without raising.
     '''
     from pyscf.pbc import scf
 
@@ -38,7 +53,8 @@ def k2s_scf(kmf, fock_imag_tol=1e-6):
     Nk = len(kpts)
     assert( abs((Nk**(1./3.))**3.-Nk) < 0.1 )
 
-    kmesh = k2gamma.kpts_to_kmesh(cell, kpts-kpts[0])
+    if kmesh is None:
+        kmesh = k2gamma.kpts_to_kmesh(cell, kpts-kpts[0])
     scell, phase = k2gamma.get_phase(cell, kpts, kmesh)
 
     kmo_coeff = kmf.mo_coeff
@@ -121,7 +137,7 @@ def kscf_remove_trsymm(kmf_trsymm, **kwargs):
     return kmf
 
 
-def s2k_mo_coeff(cell, kpts, mo_coeff):
+def s2k_mo_coeff(cell, kpts, mo_coeff, kmesh=None):
     r''' U(R,k) * C(R\mu,i) -> C(k\mu,i)
 
     Args:
@@ -132,6 +148,9 @@ def s2k_mo_coeff(cell, kpts, mo_coeff):
         mo_coeff (np.ndarray):
             MO coeff matrx in the supercell AO basis, i.e.,
                 mo_coeff.shape[0] == Nk * cell.nao_nr()
+        kmesh (list or np.ndarray):
+            k-point mesh of kpts. If None, it is inferred, which can return a
+            smaller mesh without raising for long meshes.
 
     Returns:
         kmo_coeff (np.ndarray):
@@ -142,11 +161,12 @@ def s2k_mo_coeff(cell, kpts, mo_coeff):
     Nao,Nmo = mo_coeff.shape
     assert(Nk*nao == Nao)
 
-    kmesh = k2gamma.kpts_to_kmesh(cell, kpts-kpts[0])
-    scell, phase = k2gamma.get_phase(cell, kpts, kmesh)
+    if kmesh is None:
+        kmesh = k2gamma.kpts_to_kmesh(cell, kpts-kpts[0])
+    phase = get_k2s_phase(cell, kpts, kmesh)
 
     kmo_coeff = lib.einsum('Rk,Rpi->kpi', phase.conj(), mo_coeff.reshape(Nk,nao,Nmo))
-    return kmo_coeff
+    return np.asarray(kmo_coeff, order='C')
 
 
 def k2s_aoint(cell, kpts, kA, name='aoint', phase=None):
@@ -176,7 +196,12 @@ def _k2s_aoint(kA, kpts, phase, name='aoint'):
 
 
 class K2SDF(lib.StreamObject):
-    def __init__(self, with_df, time_reversal_symmetry=True):
+    def __init__(self, with_df, time_reversal_symmetry=True, kmesh=None):
+        ''' Supercell view of the k-point density fitting integrals in with_df.
+
+        kmesh is the k-point mesh of with_df.kpts. If None, it is inferred, which
+        can return a smaller mesh without raising for long meshes.
+        '''
         self.with_df = with_df
         self.cell = with_df.cell
         self.kpts = with_df.kpts
@@ -203,11 +228,17 @@ class K2SDF(lib.StreamObject):
             self.qpts_ibz = self.qpts
             self.qpts_ibz_weights = np.ones(nqpts) / nqpts**0.5
 
-        self.kmesh = k2gamma.kpts_to_kmesh(self.cell, self.qpts)
-        self.scell, self.phase = k2gamma.get_phase(self.cell, self.kpts, self.kmesh)
+        if kmesh is None:
+            kmesh = k2gamma.kpts_to_kmesh(self.cell, self.qpts)
+        self.kmesh = np.asarray(kmesh, dtype=int)
+        self.phase = get_k2s_phase(self.cell, self.kpts, self.kmesh)
 
         self._naux = None
         self.blockdim = with_df.blockdim
+
+    @cached_property
+    def scell(self):
+        return k2gamma.get_phase(self.cell, self.kpts, self.kmesh)[0]
 
     @property
     def naux_by_q(self):
@@ -245,7 +276,7 @@ class K2SDF(lib.StreamObject):
         Nao,Nmo = mo_coeff.shape
         assert(Nao == nao*Nk)
         kmo_coeff = lib.einsum('Rk,Rpi->kpi', self.phase.conj(), mo_coeff.reshape(Nk,nao,Nmo))
-        return kmo_coeff
+        return np.asarray(kmo_coeff, order='C')
 
     def loop(self, q, auxslice=None):
         if auxslice is None: auxslice = (0,self._naux[q])
@@ -298,20 +329,14 @@ def get_kikj_by_q(cell, kpts, qpts):
                     for ki,kj in kikj_by_q[q]:
                         kpti,kptj = kpts[ki], kpts[kj]
     '''
-    nkpts = len(kpts)
-    nqpts = len(qpts)
-    kptijs = -kpts[:,None,:]+kpts
-    qkikjs = lib.direct_sum('ax+bcx->abcx', qpts, kptijs)
-    x = cell.get_scaled_kpts(qkikjs.reshape(-1,3)).reshape(nqpts,nkpts**2,3)
-    qs, kijs = np.where(abs(x - x.round()).sum(axis=-1) < KPT_DIFF_TOL)
-    kijs_by_q = [kijs[qs==q] for q in range(nqpts)]
+    k_scaled = cell.get_scaled_kpts(kpts)
+    q_scaled = cell.get_scaled_kpts(qpts)
+    tree = cKDTree(k_scaled % 1. % 1., boxsize=1.)
     kikjs_by_q = []
-    for q in range(nqpts):
-        kijs = kijs_by_q[q]
-        k1s = kijs // nkpts
-        k2s = kijs % nkpts
-        kikjs = np.vstack((k1s,k2s)).T
-        kikjs_by_q.append(kikjs)
+    for q in q_scaled:
+        dist, kjs = tree.query((k_scaled - q) % 1. % 1., p=1)
+        kis = np.where(dist < KPT_DIFF_TOL)[0]
+        kikjs_by_q.append(np.vstack((kis, kjs[kis])).T)
     return kikjs_by_q
 
 def get_qconserv(cell, qpts):
