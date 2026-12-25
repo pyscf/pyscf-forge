@@ -5,6 +5,10 @@ PySCF-Forge (unreleased)
     decorators for SCF, analytical pressures for SCF and post-HF methods, XPCav nuclear gradients
   - Localized active space methods: LASCI, LASSCF, LAS-PDFT; LASSCF nuclear gradients (of the
     state-averaged energy, for state-averaged LASSCF)
+  - Periodic local MP2 with k-point sampling (pyscf.pbc.lpno): KPNOMP2 and kdOSVMP2, with
+    periodic Pipek-Mezey and SCDM-k localized orbitals
+* Fixes
+  - pbc.lno: K2SDF, k2s_scf and s2k_mo_coeff accept an explicit kmesh for long k-point meshes
 
 
 PySCF-Forge 1.1.1 (2026-03-15)
