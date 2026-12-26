@@ -61,7 +61,8 @@ def _expand_trs_mf(kmf):
     mf_bz.mo_energy = mo_energy
     mf_bz.mo_occ = mo_occ
     mf_bz.e_tot = kmf.e_tot
-    mf_bz.converged = True
+    mf_bz.converged = kmf.converged
+    mf_bz.max_memory = kmf.max_memory
     mf_bz.with_df = kmf.with_df
     mf_bz.kpts = kpts_bz
     return mf_bz
@@ -242,7 +243,6 @@ class KPointReferenceMixin:
     def _set_kspace_reference(self):
         """Replace the attributes that ``MP2.__init__`` copied from the KSCF object."""
         self._discard('_scf', 'mol', 'mo_coeff', 'mo_energy', 'mo_occ')
-        self.max_memory = self._kscf.cell.max_memory
         self._kspace_reference = True
 
     def _discard(self, *names):
@@ -375,7 +375,11 @@ class KPointReferenceMixin:
         ``lo_coeff`` must be real, orthonormal and translation-symmetric, and
         span the active occupied orbitals. Frozen virtual orbitals and
         overridden orbital energies must keep the translation symmetry.
+        An unconverged KSCF reference and unknown attributes only warn.
         """
+        lib.StreamObject.check_sanity(self)
+        if not self._kscf.converged:
+            logger.warn(self, 'The KSCF reference is not converged.')
         nao = self._kscf.cell.nao_nr()
         check_density_fitting(self._kscf)
         check_kpoint_reference(self._kscf, self.kmesh)

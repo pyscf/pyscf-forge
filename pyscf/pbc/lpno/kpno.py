@@ -78,6 +78,10 @@ class KPNOMP2(KPointReferenceMixin, LocalMP2Base):
         kappa : float, optional
             Positive regularization parameter for orbital-invariant kappa-MP2
             (Lee & Head-Gordon, JCTC 2018, 14, 5203). Default None (unregularized).
+            The strong pairs are then solved by Lanczos with conv_tol as its
+            tolerance and max_cycle as its largest number of steps. It keeps one
+            copy of the strong-pair amplitudes per step, up to max_cycle copies,
+            without checking max_memory.
 
     Attributes:
         keep_pair_data : bool
@@ -101,6 +105,40 @@ class KPNOMP2(KPointReferenceMixin, LocalMP2Base):
             Linear-dependency threshold of the joint OSV space. Default 1e-6.
         compress_diagpair : bool
             Whether to compress diagonal pairs with PNOs. Default False.
+        pbc_osv_mode : str
+            Virtual space in which the OSVs are built: 'refcell' (default), the
+            canonical virtual orbitals, or 'pao' (experimental), projected
+            atomic orbitals of an atom domain.
+        pbc_ao2mo_mode : str
+            Density-fitting integrals: 'incore', 'outcore' (on disk), 'direct'
+            (PAO mode only, without frozen virtuals or assigned orbitals) or
+            'auto' (default), which picks 'direct' where it can and 'incore'
+            otherwise. 'incore' falls back to 'outcore' when max_memory is too
+            small.
+        pbc_pao_domain_mode : str
+            Atom domains of the PAOs: 'full' (default, all atoms), 'bp'
+            (Boughton-Pulay) or 'principal' (largest Mulliken populations).
+        pbc_pao_bp_thresh : float
+            Completeness threshold of the 'bp' domains. Default 0.999.
+        pbc_pao_principal_thresh : float
+            Cumulative population of the 'principal' domains. Default 0.99.
+        pbc_pao_q_thresh : float
+            Atomic charge that selects atoms of the 'bp' or 'principal' domains.
+            Default None, which is min(0.05, 5*(1-pbc_pao_bp_thresh)) for 'bp'
+            and no charge criterion for 'principal'.
+        pbc_pao_pair_screening : bool
+            Whether thresh_distpair screens distant pairs in PAO mode. Default
+            True.
+        thresh_foo : float
+            Residual coupling through LO Fock elements |F_ik| <= thresh_foo is
+            neglected. Default 1e-5.
+        promote_screened_pairs : bool
+            Whether the strong-pair residuals also couple through the LO Fock
+            matrix to distant pairs, whose amplitudes stay at their
+            semicanonical values. Default True. Not used with kappa.
+        t2_clip_max : float
+            Largest magnitude of an amplitude element in each update of the
+            iterative solver. Default None (no clipping). Not used with kappa.
         thresh_distpair : float
             Energy cutoff in Hartree on the dipole estimate of each pair
             energy. A pair whose estimate is smaller in magnitude is a
@@ -124,7 +162,9 @@ class KPNOMP2(KPointReferenceMixin, LocalMP2Base):
     PairDomain = pd_mod.PairDomain_kPNO
     _keys = {'kpts', '_kscf', 'nlo', 'nlo_per_cell', 'pbc_ao2mo_mode',
              'pbc_osv_mode', 'promote_screened_pairs', 'keep_pair_data',
-             'thresh_coupling', 'kappa', '_kappa', *kpao_mp2_mod.PAO_KEYS}
+             'thresh_coupling', 'kappa', '_kappa', *kpao_mp2_mod.PAO_KEYS,
+             'thresh_pno', 'thresh_pno_ene', 'thresh_psv_lindep', 'compress_diagpair',
+             'pno_coeff', 't2_clip_max', 'with_ex_ene'}
     keep_pair_data = False
     with_ex_ene = True
 
@@ -224,6 +264,7 @@ class KPNOMP2(KPointReferenceMixin, LocalMP2Base):
             log.info('thresh_coupling = %.1e (ignored under kappa)',
                      self.thresh_coupling or 0)
         log.info('kappa = %s', self.kappa)
+        return self
 
     def _get_pair_index(self):
         pair_index = getattr(self, '_pair_index', None)
@@ -490,7 +531,8 @@ class KPNOMP2(KPointReferenceMixin, LocalMP2Base):
         cput1 = (logger.process_clock(), logger.perf_counter())
         need_t2 = bool(with_t2 or self.keep_pair_data)
         e_os, e_ss, t2, converged = solve_strong_pairs_kappa(
-            self, pair_domain, self.kappa, with_t2=need_t2)
+            self, pair_domain, self.kappa, with_t2=need_t2,
+            tol=self.conv_tol, max_iter=self.max_cycle)
         e_tot = {p: e_ss[p] + e_os[p] for p in e_ss}
         e_strong = lib.tag_array(e_tot, e_corr_ss=e_ss, e_corr_os=e_os)
         self._update_pair_energy('Strong pair', e_strong)

@@ -53,7 +53,6 @@ print(f'kdOSVMP2 (PAO) E_corr = {mp.e_corr:.8f} Ha')
 mp = KPNOMP2(kmf, lo_coeff, frozen=kfrozen, kmesh=kmesh)
 mp.thresh_pno = 1e-8
 mp.thresh_distpair = 1e-8
-mp.pbc_pao_pair_screening = True
 mp.pbc_osv_mode = 'pao'
 mp.pbc_pao_domain_mode = 'bp'
 mp.kernel()

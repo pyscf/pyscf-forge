@@ -78,7 +78,7 @@ class LocalMP2Base(MP2):
     _keys = {'lo_coeff', 'thresh_osv', 'with_df', 'mo_energy', 'max_cycle',
              'conv_tol', 'converged', '_s1e', '_foo', 'thresh_distpair',
              'OSV', 'PairDomain', 'thresh_foo', '_e_pair', '_e_pair_ss',
-             '_e_pair_os', '_pair_mask'}
+             '_e_pair_os', '_pair_mask', 'chkfile', 'dipole_mode', 'kmesh', 'pair_data'}
 
     def __init__(self, mf, lo_coeff, frozen=None):
         MP2.__init__(self, mf, frozen=frozen)
@@ -169,6 +169,9 @@ class LocalMP2Base(MP2):
         self.e_corr_ss = getattr(self.e_corr, 'e_corr_ss', 0)
         self.e_corr_os = getattr(self.e_corr, 'e_corr_os', 0)
         self.e_corr = float(self.e_corr)
+        if not self.converged:
+            log.warn('%s did not converge within max_cycle = %d (conv_tol = %g).',
+                     self.__class__.__name__, self.max_cycle, self.conv_tol)
 
         log.timer(self.__class__.__name__, *cput0)
 

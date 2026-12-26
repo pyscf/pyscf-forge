@@ -72,6 +72,33 @@ class kdOSVMP2(KPointReferenceMixin, LocalMP2Base):
         keep_pair_data : bool
             Keep the OSV bases and the other data in pair_data. Default is
             False. Set it before kernel().
+        pbc_osv_mode : str
+            Virtual space in which the OSVs are built: 'refcell' (default), the
+            canonical virtual orbitals, or 'pao' (experimental), projected
+            atomic orbitals of an atom domain.
+        pbc_ao2mo_mode : str
+            Density-fitting integrals: 'incore', 'outcore' (on disk), 'direct'
+            (PAO mode only, without frozen virtuals or assigned orbitals) or
+            'auto' (default), which picks 'direct' where it can and 'incore'
+            otherwise. 'incore' falls back to 'outcore' when max_memory is too
+            small.
+        pbc_pao_domain_mode : str
+            Atom domains of the PAOs: 'full' (default, all atoms), 'bp'
+            (Boughton-Pulay) or 'principal' (largest Mulliken populations).
+        pbc_pao_bp_thresh : float
+            Completeness threshold of the 'bp' domains. Default 0.999.
+        pbc_pao_principal_thresh : float
+            Cumulative population of the 'principal' domains. Default 0.99.
+        pbc_pao_q_thresh : float
+            Atomic charge that selects atoms of the 'bp' or 'principal' domains.
+            Default None, which is min(0.05, 5*(1-pbc_pao_bp_thresh)) for 'bp'
+            and no charge criterion for 'principal'.
+        pbc_pao_pair_screening : bool
+            Whether thresh_distpair screens distant pairs in PAO mode. Default
+            True.
+        thresh_foo : float
+            Residual coupling through LO Fock elements |F_ik| <= thresh_foo is
+            neglected. Default 1e-5.
         thresh_distpair : float
             Energy cutoff in Hartree on the dipole estimate of each pair
             energy. A pair whose estimate is smaller in magnitude is a
@@ -95,7 +122,7 @@ class kdOSVMP2(KPointReferenceMixin, LocalMP2Base):
     PairDomain = pd_mod.PairDomain_kdOSV
     _keys = {'kpts', '_kscf', 'nlo', 'nlo_per_cell', 'pbc_ao2mo_mode',
              'pbc_osv_mode', *kpao_mp2_mod.PAO_KEYS,
-             'keep_pair_data', 'thresh_coupling'}
+             'keep_pair_data', 'thresh_coupling', 'osv_coeff', 'use_stacked_residual'}
     keep_pair_data = False
 
     def __init__(self, kmf, lo_coeff, thresh_osv=1e-5, frozen=None, mf=None, kmesh=None):
@@ -133,6 +160,7 @@ class kdOSVMP2(KPointReferenceMixin, LocalMP2Base):
         if kpao_mp2_mod.uses_pao(self):
             kpao_mp2_mod.dump_flags(self, log)
         log.info('thresh_coupling = %.1e', self.thresh_coupling or 0)
+        return self
 
     def _get_pair_index(self):
         pair_index = getattr(self, '_pair_index', None)

@@ -57,7 +57,7 @@ def set_default_options(mp):
     mp.pbc_pao_bp_thresh = 0.999
     mp.pbc_pao_principal_thresh = 0.99
     mp.pbc_pao_q_thresh = None
-    mp.pbc_pao_pair_screening = False
+    mp.pbc_pao_pair_screening = True
 
 
 def dump_flags(mp, log):
