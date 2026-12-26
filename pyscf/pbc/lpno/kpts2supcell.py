@@ -28,6 +28,7 @@ The phase matrix and the supercell-to-k transform are those of
 import numpy as np
 
 from pyscf import lib
+from pyscf.lib import logger
 from pyscf.pbc.lib.kpts import KPoints
 from pyscf.pbc.lno.tools import get_k2s_phase, s2k_mo_coeff
 from pyscf.pbc.lpno.tools import guess_frozen
@@ -60,6 +61,13 @@ def real_lo_coeff(lo_coeff, tol=1e-8):
                 'The integrals and amplitudes assume real supercell orbitals.')
         lo_coeff = np.asarray(lo_coeff.real, order='C')
     return lo_coeff
+
+
+def check_frozen_per_kpt(frozen_per_kpt, nocc):
+    """Raise unless freezing ``frozen_per_kpt`` bands leaves an occupied band to localize."""
+    if frozen_per_kpt < 0 or frozen_per_kpt >= nocc:
+        raise ValueError(
+            f'frozen_per_kpt={frozen_per_kpt} is out of range for nocc={nocc}.')
 
 
 def check_translation_invariant_fock(mo_coeff, mo_energy, s_ao, kmesh, nao_per_cell, tol=1e-6):
@@ -206,7 +214,9 @@ def make_lo_kpipek(cell, kmf, kpts, kmesh, frozen_per_kpt=None, verbose=0):
     k-points on the full BZ are first rotated to the gauge C(-k) = C(k)* that
     ``KPMReal`` needs. The stability analysis is skipped for a single valence
     band: when every k-point is time-reversal invariant, that band has no
-    rotation parameters and the solver fails on the empty trial vector.
+    rotation parameters and the solver fails on the empty trial vector. The
+    localization restarts from each instability up to 20 times, then warns and
+    returns the last orbitals.
 
     Args:
         cell : pbc.gto.Cell
@@ -239,9 +249,9 @@ def make_lo_kpipek(cell, kmf, kpts, kmesh, frozen_per_kpt=None, verbose=0):
 
     if frozen_per_kpt is None:
         frozen_per_kpt = guess_frozen(cell)
-    kfrozen = frozen_per_kpt * nkpts
-
     nocc = cell.nelectron // 2
+    check_frozen_per_kpt(frozen_per_kpt, nocc)
+    kfrozen = frozen_per_kpt * nkpts
     mo_val = np.asarray([kmf.mo_coeff[k][:, frozen_per_kpt:nocc]
                          for k in range(len(kmf.mo_coeff))])
 
@@ -252,11 +262,15 @@ def make_lo_kpipek(cell, kmf, kpts, kmesh, frozen_per_kpt=None, verbose=0):
     mlo.verbose = verbose
     mlo.kernel()
     if mo_val.shape[-1] > 1:
-        while True:
+        max_stab_cycle = 20
+        for _ in range(max_stab_cycle):
             mo, stable = mlo.stability(return_status=True)
             if stable:
                 break
             mlo.kernel(mo)
+        else:
+            logger.warn(cell, 'kpipek localization is still unstable after %d restarts.',
+                        max_stab_cycle)
 
     orbloc = mlo.get_wannier_function()
     im_norm = float(np.linalg.norm(orbloc.imag))

@@ -34,6 +34,7 @@ from pyscf.pbc.lib.kpts import KPoints
 from pyscf.pbc.lpno.tools import guess_frozen
 from pyscf.pbc.lpno.kpts2supcell import (
     _check_time_reversal_only,
+    check_frozen_per_kpt,
     full_bz_orbitals,
     get_k2s_phase,
 )
@@ -149,9 +150,7 @@ def make_lo_kscdm(cell, kmf, kpts, kmesh, frozen_per_kpt=None, verbose=0, mesh=N
     if frozen_per_kpt is None:
         frozen_per_kpt = int(guess_frozen(cell))
     frozen_per_kpt = int(frozen_per_kpt)
-    if frozen_per_kpt < 0 or frozen_per_kpt >= nocc:
-        raise ValueError(
-            f'frozen_per_kpt={frozen_per_kpt} is out of range for nocc={nocc}.')
+    check_frozen_per_kpt(frozen_per_kpt, nocc)
 
     kfrozen = frozen_per_kpt * nkpts
     nval = nocc - frozen_per_kpt
