@@ -118,16 +118,35 @@ def momentum_conservation(cell, kpts):
     return difference_index[difference_index][:, :, minus]
 
 
+def _drop_placeholder_orbitals(kmf):
+    """Remove the zero columns that stand for linearly dependent functions in ``kmf.mo_coeff``.
+
+    PySCF KSCF pads the orbitals of every k-point up to ``nao`` with zero columns
+    at energy 1e30, which PySCF KMP2 does not handle. ``kmf`` is not changed.
+    """
+    valid = [np.any(np.asarray(c) != 0, axis=0) for c in kmf.mo_coeff]
+    if all(np.all(v) for v in valid):
+        return kmf
+    kmf = kmf.copy()
+    kmf.mo_coeff, kmf.mo_energy, kmf.mo_occ = (
+        [np.asarray(x)[..., v] for x, v in zip(xs, valid)]
+        for xs in (kmf.mo_coeff, kmf.mo_energy, kmf.mo_occ))
+    return kmf
+
+
 def closed_shell_kmf(kmf, name):
-    """Check that ``kmf`` has 0/2 occupations and return it on the full Brillouin zone."""
+    """Check that ``kmf`` has 0/2 occupations and return it ready for k-point MP2.
+
+    The result is on the full Brillouin zone and has no placeholder orbitals.
+    """
     if has_fractional_occ(kmf.mo_occ):
         raise RuntimeError(
             f'{name} needs orbital occupations of 0 or 2, but the reference has '
             'fractional occupations.')
     if isinstance(kmf.kpts, KPoints):
         check_time_reversal_only(kmf.kpts, name)
-        return kmf.to_khf()
-    return kmf
+        kmf = kmf.to_khf()
+    return _drop_placeholder_orbitals(kmf)
 
 
 def configure_kmp2(pt):

@@ -21,7 +21,7 @@ import numpy as np
 import pytest
 
 from pyscf.pbc import dft, gto, mp, scf
-from pyscf.pbc.dh import KRDH, DoubleHybridFunctional, parse_dh_xc
+from pyscf.pbc.dh import KRDH, DoubleHybridFunctional, KappaKMP2, parse_dh_xc
 
 CONV_TOL = 1e-11
 
@@ -107,6 +107,29 @@ def test_functional_object_matches_name_and_carries_kappa(cell, kpts):
     kappa_custom = run(cell, DoubleHybridFunctional(kappa=1.1, **spec), kpts)
     assert kappa_custom.e_tot == pytest.approx(kappa_named.e_tot, abs=1e-9)
     assert named.e_pt2 < kappa_named.e_pt2 < 0
+
+
+@pytest.mark.parametrize('time_reversal', [False, True])
+def test_linearly_dependent_basis_matches_kmp2_without_placeholders(time_reversal):
+    shells = [[0, [exponent, 1]] for exponent in (1.2, 0.4, 0.12, 0.05)]
+    cell = gto.M(atom='He 0 0 0; He 0 0 2', a=np.eye(3) * 3, basis={'He': shells},
+                 precision=1e-10, verbose=0)
+    kpts = cell.make_kpts([3, 1, 1], time_reversal_symmetry=time_reversal)
+    dh = run(cell, 'HF-MP2', kpts)
+
+    full = dh.mf_s.to_khf() if time_reversal else dh.mf_s.copy()
+    real = [e < 1e20 for e in full.mo_energy]
+    assert [int(r.sum()) for r in real] == [7, 8, 8]
+    full.mo_coeff = [c[:, r] for c, r in zip(full.mo_coeff, real)]
+    full.mo_energy = [e[r] for e, r in zip(full.mo_energy, real)]
+    full.mo_occ = [occ[r] for occ, r in zip(full.mo_occ, real)]
+    ref = mp.KMP2(full)
+    ref.kernel(with_t2=False)
+
+    assert dh.e_corr_os == pytest.approx(ref.e_corr_os, abs=1e-9)
+    assert dh.e_corr_ss == pytest.approx(ref.e_corr_ss, abs=1e-9)
+    assert KappaKMP2(dh.mf_s, 1e5).kernel()[0] == pytest.approx(ref.e_corr, abs=1e-9)
+    assert [c.shape[1] for c in dh.mf_s.mo_coeff] == [8] * len(dh.mf_s.mo_coeff)
 
 
 def test_frozen_orbital_matches_pyscf():
