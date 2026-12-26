@@ -79,6 +79,13 @@ def test_time_reversal_kpoints_match_full_mesh():
     assert reduced.kernel()[0] == pytest.approx(full.kernel()[0], abs=1e-8)
 
 
+def test_max_memory_is_enforced():
+    mf = he2_reference('gdf')
+    mf.max_memory = 0
+    with pytest.raises(MemoryError, match='memory usage'):
+        KappaKMP2(mf, 1.45).kernel(with_t2=True)
+
+
 def test_degenerate_and_inverted_references():
     mf = he2_reference('gdf')
     nocc = mf.cell.nelectron // 2

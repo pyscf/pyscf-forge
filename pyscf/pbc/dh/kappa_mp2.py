@@ -214,11 +214,33 @@ def _pair_denominators(pt, mo_energy):
     return dia
 
 
-class KappaKMP2(lib.StreamObject):
-    """Restricted k-point kappa-MP2 with the interface of :class:`pyscf.pbc.mp.KMP2`.
+def _check_memory(pt, with_df_ints, with_t2):
+    """Raise MemoryError if the arrays of kappa-MP2 exceed ``pt.max_memory``.
 
-    ``kernel(with_t2=False)`` returns ``(e_corr, t2)`` and sets ``e_corr_os``
-    and ``e_corr_ss``. Works with GDF/RSDF (3-index Lov) references, and uses
+    This is the estimate of the PySCF KMP2 kernel without occupied blocking,
+    which holds the same arrays.
+    """
+    nocc, nkpts = pt.nocc, pt.nkpts
+    nvir = pt.nmo - nocc
+    mem_usage = nkpts * (nocc * nvir)**2 * 16 / 1e6
+    if with_df_ints:
+        with_df = pt._scf.with_df
+        naux = with_df.get_naoaux() if with_df.auxcell is None else with_df.auxcell.nao_nr()
+        mem_usage += nkpts**2 * naux * nocc * nvir * 16 / 1e6
+    if with_t2:
+        mem_usage += nkpts**3 * (nocc * nvir)**2 * 16 / 1e6
+    mem_avail = pt.max_memory - lib.current_memory()[0]
+    if mem_usage > mem_avail:
+        raise MemoryError('Insufficient memory! kappa-MP2 memory usage %d MB (currently available %d MB)'
+                          % (mem_usage, mem_avail))
+
+
+class KappaKMP2(lib.StreamObject):
+    """Restricted k-point kappa-MP2, the regularized form of :class:`pyscf.pbc.mp.KMP2`.
+
+    ``kernel(with_t2=False)`` returns ``(e_corr, t2)`` and sets ``e_corr``,
+    ``e_corr_os``, ``e_corr_ss`` and ``t2``. It has no ``e_tot``, density matrix
+    or other KMP2 methods. Works with GDF/RSDF (3-index Lov) references, and uses
     ``with_df.ao2mo`` for FFTDF, MDF and 2D cells. ``mf.kpts`` is a complete
     uniform mesh in any order, or a KPoints object reduced by time-reversal
     symmetry only. Amplitudes are indexed by the k-points of the full Brillouin
@@ -259,6 +281,7 @@ class KappaKMP2(lib.StreamObject):
         with_df = pt._scf.with_df
         with_df_ints = (pt.with_df_ints and isinstance(with_df, df.GDF)
                         and not isinstance(with_df, mdf.MDF))
+        _check_memory(pt, with_df_ints, with_t2)
         if with_df_ints:
             Lov = kmp2._init_mp_df_eris(pt)
         dia = _pair_denominators(pt, mo_energy)
