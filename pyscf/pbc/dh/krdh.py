@@ -260,8 +260,9 @@ class KRDH(lib.StreamObject):
     once. 'kmp2' accepts its k-points in any order. The local backends need the
     Gamma-inclusive k-points of ``cell.make_kpts`` in that order.
 
-    ``kernel`` starts from a clean state when it has already run or when SCF
-    keyword arguments (e.g. ``dm0``) are given; otherwise it reuses an SCF
+    Assigning ``mf_s`` clears the results of the previous reference. ``kernel``
+    starts from a clean state when it has an energy already or when SCF keyword
+    arguments (e.g. ``dm0``) are given; otherwise it reuses an SCF
     reference from an earlier :meth:`run_scf` or one assigned to ``mf_s``. The
     SCF is run again if a setting that defines it (such as the cell, the
     k-points, ``xc_scf`` or ``conv_tol``) has changed since then.
@@ -418,6 +419,11 @@ class KRDH(lib.StreamObject):
                             xc, self.xc_dh.name, self.xc_dh.xc_scf)
         self._mf_s = mf
         self._mf_s_settings = None if mf is None else self._reference_settings()
+        self.e_scf = None if mf is None else mf.e_tot
+        self.mf_n = self.mmp = None
+        self.e_dfa = self.e_pt2 = self.e_disp = self.e_tot = None
+        self.e_corr_os = self.e_corr_ss = None
+        self.min_gap = self.min_direct_gap = None
 
     def _check_mf_s(self, mf):
         """Refuse a reference that is unconverged or of another cell or k-points."""
@@ -484,10 +490,7 @@ class KRDH(lib.StreamObject):
                 kpts = libkpts.make_kpts(
                     cell, kpts, time_reversal_symmetry=self._kpts.time_reversal)
             self._kpts = kpts
-        self.mf_s = self.mf_n = self.mmp = None
-        self.e_scf = self.e_dfa = self.e_pt2 = self.e_disp = self.e_tot = None
-        self.e_corr_os = self.e_corr_ss = None
-        self.min_gap = self.min_direct_gap = None
+        self.mf_s = None
         return self
 
     def check_sanity(self):

@@ -265,7 +265,11 @@ def test_assigned_reference_is_checked(cell, kpts):
     dh = KRDH(cell, xc='B2PLYP', kpts=kpts)
     assert 'mf_s has the functional' not in assign(dh, scf_reference(h2_cell(), kpts, xc_scf))
     assert dh.e_tot == pytest.approx(own.e_tot, abs=1e-8)
-    assert 'mf_s has the functional PBE' in assign(dh, scf_reference(cell, kpts, 'PBE'))
+    mf_pbe = scf_reference(cell, kpts, 'PBE')
+    assert 'mf_s has the functional PBE' in assign(dh, mf_pbe)
+    assert dh.mf_s is mf_pbe
+    assert dh.e_scf == mf_pbe.e_tot
+    assert dh.e_tot != pytest.approx(own.e_tot, abs=1e-5)
 
     refused = [
         (ValueError, 'different cell', scf_reference(h2_cell(a=2.8), kpts, xc_scf)),
