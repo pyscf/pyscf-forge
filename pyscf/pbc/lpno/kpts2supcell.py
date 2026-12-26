@@ -262,15 +262,16 @@ def make_lo_kpipek(cell, kmf, kpts, kmesh, frozen_per_kpt=None, verbose=0):
     mlo.verbose = verbose
     mlo.kernel()
     if mo_val.shape[-1] > 1:
-        max_stab_cycle = 20
-        for _ in range(max_stab_cycle):
-            mo, stable = mlo.stability(return_status=True)
+        max_restart = 20
+        mo, stable = mlo.stability(return_status=True)
+        for _ in range(max_restart):
             if stable:
                 break
             mlo.kernel(mo)
-        else:
+            mo, stable = mlo.stability(return_status=True)
+        if not stable:
             logger.warn(cell, 'kpipek localization is still unstable after %d restarts.',
-                        max_stab_cycle)
+                        max_restart)
 
     orbloc = mlo.get_wannier_function()
     im_norm = float(np.linalg.norm(orbloc.imag))
