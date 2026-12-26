@@ -286,6 +286,21 @@ def test_functional_without_pt2_part_is_reported(cell, kpts):
     assert 'has no PT2 part' in dh.stdout.getvalue()
 
 
+def test_bad_local_backend_options_fail_before_the_scf(cell, kpts):
+    pytest.importorskip('pyscf.pbc.lpno')
+    refused = [
+        (NotImplementedError, 'integer', {'frozen': [0]}),
+        (NotImplementedError, 'Gamma-inclusive', {'kpts': cell.make_kpts([3, 1, 1])[[0, 2, 1]]}),
+        (ValueError, 'Unknown', {'lpno_kwargs': {'thresh_pn': 1e-8}}),
+        (ValueError, 'lo_method', {'lpno_kwargs': {'lo_method': 'boys'}}),
+    ]
+    for error, match, options in refused:
+        dh = KRDH(cell, **{'kpts': kpts, 'pt2_backend': 'kpnomp2', **options})
+        with pytest.raises(error, match=match):
+            dh.kernel()
+        assert dh.mf_s is None
+
+
 def test_unsupported_inputs_are_refused(cell, kpts):
     with pytest.raises(ValueError, match='momentum conservation'):
         KRDH(cell, kpts=cell.make_kpts([4, 1, 1])[:3]).kernel()
@@ -306,6 +321,9 @@ def test_unsupported_inputs_are_refused(cell, kpts):
         KRDH(symmetric, kpts=symmetric.make_kpts([2, 2, 2], space_group_symmetry=True))
     with pytest.raises(ValueError, match='Unknown double-hybrid'):
         KRDH(cell, xc='SOS-MP2')
+    for xc in ('MP2cr1', 'PBE, PBE + 0.2*SR_MP2(0.5)'):
+        with pytest.raises(NotImplementedError, match='only MP2 terms'):
+            KRDH(cell, xc=xc)
 
 
 @pytest.mark.parametrize('backend,kappa,thresholds', [

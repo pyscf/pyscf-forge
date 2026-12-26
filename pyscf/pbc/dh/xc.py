@@ -24,7 +24,7 @@ import numbers
 import re
 from dataclasses import dataclass, field
 
-from pyscf.dh.xccode import parse_xc_dh
+from pyscf.dh.xccode import XCDH, XCList, XCType, parse_xc_dh
 
 _XCCODE_NAMES = {'HFMP2': 'MP2', 'PBE0QIDH': 'PBE-QIDH', 'WB97X2': 'wB97X_2'}
 _D3_IN_PARENTHESES = re.compile(r'(?<!DFT)D3\((BJ|ZERO)\)$', re.IGNORECASE)
@@ -89,6 +89,17 @@ def _xccode_name(name):
     return _XCCODE_NAMES.get(re.sub(r'[-_\s]', '', name).upper(), name)
 
 
+def _check_pt2_terms(code, xc):
+    """Refuse perturbative terms other than MP2, which xccode leaves in the libxc code strings."""
+    energy = XCList(code[1], code_scf=False) if isinstance(code, tuple) else XCDH(code).xc_eng
+    terms = energy.extract_by_xctype(XCType.RUNG_HIGH).xc_list
+    unsupported = sorted({term.name for term in terms if not term.type & XCType.MP2})
+    if unsupported:
+        raise NotImplementedError(
+            f'{xc!r} has the perturbative term(s) {", ".join(unsupported)}, but only MP2 '
+            'terms are supported.')
+
+
 def _dispersion_from_xccode(xc_add):
     if not xc_add:
         return {}
@@ -127,6 +138,7 @@ def parse_dh_xc(xc) -> DoubleHybridFunctional:
         raise ValueError(f'Unknown double-hybrid functional {xc!r}: {err.args[0]}') from err
     if not xc_scf:
         raise ValueError(f'{xc!r} has no exchange-correlation or HF term for the SCF.')
+    _check_pt2_terms(code, xc)
     return DoubleHybridFunctional(
         xc_scf=xc_scf, xc_nscf=xc_nscf, c_pt2=1.0, c_os=c_os, c_ss=c_ss,
         dispersion=_dispersion_from_xccode(xc_add), name=name)

@@ -19,6 +19,8 @@
 """Restricted periodic double-hybrid DFT with k-point sampling."""
 from __future__ import annotations
 
+import dis
+import inspect
 import numbers
 import tempfile
 from collections.abc import Mapping
@@ -125,7 +127,7 @@ def _has_offdiagonal_df(with_df):
 
 
 def _resolve_lpno_kmesh(cell, kpts, kmesh, backend):
-    """Return the k-mesh of the uniform Gamma-inclusive ``kpts``."""
+    """Return the k-mesh of ``kpts``, which must be in the order of ``cell.make_kpts``."""
     kpts = _full_bz_kpts(kpts)
     if not gamma_point(kpts[0]):
         raise NotImplementedError(
@@ -139,21 +141,18 @@ def _resolve_lpno_kmesh(cell, kpts, kmesh, backend):
     kmesh = [int(n) for n in kmesh]
 
     expected = cell.make_kpts(kmesh)
-    if len(kpts) != len(expected):
+    ordered = len(kpts) == len(expected)
+    if ordered:
+        diff = cell.get_scaled_kpts(kpts - expected)
+        ordered = np.all(abs(diff - np.round(diff)) < KPT_TOL)
+    if not ordered:
         raise NotImplementedError(
-            f'pt2_backend={backend!r} requires a uniform Gamma-inclusive k-mesh '
-            f'(got {len(kpts)} k-points, kmesh={kmesh} expects {len(expected)}).')
-    diff = cell.get_scaled_kpts((kpts[:, None] - expected).reshape(-1, 3))
-    diff = (diff - np.round(diff)).reshape(len(kpts), len(expected), 3)
-    matched = np.all(abs(diff) < KPT_TOL, axis=-1)
-    if not (np.all(matched.sum(axis=1) == 1) and np.all(matched.sum(axis=0) == 1)):
-        raise NotImplementedError(
-            f'pt2_backend={backend!r} requires a uniform Gamma-inclusive k-mesh; '
-            f'kpts do not match kmesh={kmesh}.')
+            f'pt2_backend={backend!r} requires the Gamma-inclusive k-points of '
+            f'cell.make_kpts(kmesh) in that order; kpts do not match kmesh={kmesh}.')
     return kmesh
 
 
-def _resolve_lpno_frozen(frozen, mo_occ, backend):
+def _resolve_lpno_frozen(frozen, nocc_k, backend):
     """Return the number of frozen core orbitals per k-point."""
     if frozen is None:
         return 0
@@ -161,12 +160,32 @@ def _resolve_lpno_frozen(frozen, mo_occ, backend):
         raise NotImplementedError(
             f'pt2_backend={backend!r} only supports frozen=None or an integer '
             f'number of lowest core orbitals per k-point, got {frozen!r}.')
-    nocc_k = int((np.asarray(mo_occ[0]) > OCC_TOL).sum())
     if not 0 <= frozen < nocc_k:
         raise ValueError(
             f'frozen={frozen!r} is out of range for nocc_k={nocc_k}; '
             'expected an integer with 0 <= frozen < nocc_k.')
     return int(frozen)
+
+
+def _check_lpno_solver_options(mp_cls, options):
+    """Refuse options that are not settable attributes of ``mp_cls``.
+
+    This runs before the SCF, when ``mp_cls`` cannot be built yet, so instance
+    attributes are found from ``_keys`` and the assignments in its constructors.
+    """
+    declared = {name for cls in mp_cls.__mro__ for name in vars(cls).get('_keys', ())}
+    assigned = {
+        step.argval
+        for cls in mp_cls.__mro__
+        for name, method in vars(cls).items()
+        if name in ('__init__', '_reset_run_state') and inspect.isfunction(method)
+        for step in dis.get_instructions(method) if step.opname == 'STORE_ATTR'}
+    for key in options:
+        attr = inspect.getattr_static(mp_cls, key, None)
+        read_only = isinstance(attr, property) and attr.fset is None
+        known = key in declared or key in assigned or hasattr(mp_cls, key)
+        if not known or read_only or callable(getattr(mp_cls, key, None)):
+            raise ValueError(f'Unknown {mp_cls.__name__} option in lpno_kwargs: {key!r}.')
 
 
 def _same_kpts(kpts, other):
@@ -238,7 +257,8 @@ class KRDH(lib.StreamObject):
     ``pt2_backend`` see other occupations.
 
     PT2 needs a complete uniform k-mesh, shifted or not, with each k-point
-    once. 'kmp2' accepts its k-points in any order.
+    once. 'kmp2' accepts its k-points in any order. The local backends need the
+    Gamma-inclusive k-points of ``cell.make_kpts`` in that order.
 
     ``kernel`` starts from a clean state when it has already run or when SCF
     keyword arguments (e.g. ``dm0``) are given; otherwise it reuses an SCF
@@ -515,6 +535,37 @@ class KRDH(lib.StreamObject):
         if not callable(self.pt2_backend):
             check_frozen(self.frozen)
         momentum_conservation(self.cell, _full_bz_kpts(self.kpts))
+        if self._uses_lpno():
+            self._prepare_lpno()
+
+    def _prepare_lpno(self):
+        """Check ``lpno_kwargs`` and return the inputs of the local MP2 object.
+
+        Nothing here needs the SCF.
+        """
+        backend = self.pt2_backend
+        try:
+            from pyscf.pbc import lpno
+        except ImportError as err:
+            raise ImportError(f'pt2_backend={backend!r} requires pyscf.pbc.lpno.') from err
+
+        options = dict(self.lpno_kwargs or {})
+        adapter = {key: options.pop(key, None) for key in _LPNO_ADAPTER_KEYS}
+        kmesh = _resolve_lpno_kmesh(self.cell, self.kpts, adapter.pop('kmesh'), backend)
+        frozen_per_kpt = _resolve_lpno_frozen(self.frozen, self.cell.nelectron // 2, backend)
+        lo_method, lo_builder, lo_coeff = (adapter[k] for k in ('lo_method', 'lo_builder', 'lo_coeff'))
+        if lo_coeff is not None:
+            if lo_builder is not None:
+                raise ValueError("Pass at most one of 'lo_coeff' and 'lo_builder' in lpno_kwargs.")
+        elif lo_builder is not None:
+            if not callable(lo_builder):
+                raise ValueError(f"lpno_kwargs['lo_builder'] must be callable, got {lo_builder!r}.")
+        elif lo_method is not None and lo_method not in _LPNO_LO_METHODS:
+            raise ValueError("lpno_kwargs['lo_method'] must be 'kscdm' or 'kpipek', "
+                             f'got {lo_method!r}.')
+        mp_cls = getattr(lpno, _LPNO_CLASSES[backend])
+        _check_lpno_solver_options(mp_cls, options)
+        return lpno, mp_cls, kmesh, frozen_per_kpt, adapter, options
 
     def _inherit(self, obj):
         """Give a child SCF/MP2 object this driver's output and memory settings."""
@@ -647,20 +698,12 @@ class KRDH(lib.StreamObject):
     def _build_lpno_lo(self, lpno, kmesh, frozen_per_kpt, lo_method, lo_builder, lo_coeff):
         mf = self.mf_s
         if lo_coeff is not None:
-            if lo_builder is not None:
-                raise ValueError("Pass at most one of 'lo_coeff' and 'lo_builder' in lpno_kwargs.")
             _check_lo_coeff(mf, kmesh, frozen_per_kpt, lo_coeff)
             return lo_coeff
         if lo_builder is None:
-            lo_method = 'kscdm' if lo_method is None else lo_method
-            if lo_method not in _LPNO_LO_METHODS:
-                raise ValueError("lpno_kwargs['lo_method'] must be 'kscdm' or 'kpipek', "
-                                 f'got {lo_method!r}.')
-            build = getattr(lpno, _LPNO_LO_METHODS[lo_method])
-        elif callable(lo_builder):
-            build = lo_builder
+            build = getattr(lpno, _LPNO_LO_METHODS[lo_method or 'kscdm'])
         else:
-            raise ValueError(f"lpno_kwargs['lo_builder'] must be callable, got {lo_builder!r}.")
+            build = lo_builder
         built = build(self.cell, mf, mf.kpts, kmesh, frozen_per_kpt=frozen_per_kpt)
         if isinstance(built, tuple):
             built, kfrozen = built
@@ -672,28 +715,17 @@ class KRDH(lib.StreamObject):
         return built
 
     def _new_lpno_mp2(self):
-        backend = self.pt2_backend
-        try:
-            from pyscf.pbc import lpno
-        except ImportError as err:
-            raise ImportError(f'pt2_backend={backend!r} requires pyscf.pbc.lpno.') from err
-
+        lpno, mp_cls, kmesh, frozen_per_kpt, adapter, options = self._prepare_lpno()
         if getattr(self.mf_s.with_df, '_cderi', None) is None:
             raise NotImplementedError(
-                f"pt2_backend={backend!r} requires a density-fitted SCF reference ('gdf' or 'rsdf').")
-        opts = dict(self.lpno_kwargs or {})
-        adapter = {key: opts.pop(key, None) for key in _LPNO_ADAPTER_KEYS}
-        kmesh = _resolve_lpno_kmesh(self.cell, self.mf_s.kpts, adapter.pop('kmesh'), backend)
-        frozen_per_kpt = _resolve_lpno_frozen(self.frozen, self.mf_s.mo_occ, backend)
+                f"pt2_backend={self.pt2_backend!r} requires a density-fitted SCF reference "
+                "('gdf' or 'rsdf').")
         lo_coeff = self._build_lpno_lo(lpno, kmesh, frozen_per_kpt, **adapter)
-        mp_cls = getattr(lpno, _LPNO_CLASSES[backend])
         kwargs = {'frozen': frozen_per_kpt * int(np.prod(kmesh)), 'kmesh': kmesh}
         if self.effective_kappa is not None:
             kwargs['kappa'] = self.effective_kappa
         pt = self._inherit(mp_cls(self.mf_s, lo_coeff, **kwargs))
-        for key, val in opts.items():
-            if callable(getattr(mp_cls, key, None)) or not hasattr(pt, key):
-                raise ValueError(f'Unknown {mp_cls.__name__} option in lpno_kwargs: {key!r}.')
+        for key, val in options.items():
             setattr(pt, key, val)
         pt.check_sanity()
         return pt
