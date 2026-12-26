@@ -189,12 +189,16 @@ def _check_lpno_solver_options(mp_cls, options):
 
 
 def _same_kpts(kpts, other):
-    """Whether two k-point inputs have the same kind, order and coordinates."""
+    """Whether two k-point inputs have the same kind, order, symmetry and coordinates."""
     if isinstance(kpts, libkpts.KPoints) != isinstance(other, libkpts.KPoints):
         return False
-    kpts = np.asarray(_full_bz_kpts(kpts), dtype=float).reshape(-1, 3)
-    other = np.asarray(_full_bz_kpts(other), dtype=float).reshape(-1, 3)
-    return kpts.shape == other.shape and np.allclose(kpts, other, rtol=0, atol=KPT_TOL)
+    pairs = [(_full_bz_kpts(kpts), _full_bz_kpts(other))]
+    if isinstance(kpts, libkpts.KPoints):
+        if kpts.time_reversal != other.time_reversal:
+            return False
+        pairs.append((kpts.kpts_ibz, other.kpts_ibz))
+    return all(np.shape(a) == np.shape(b) and np.allclose(a, b, rtol=0, atol=KPT_TOL)
+               for a, b in pairs)
 
 
 def _same_xc(xc, other):
@@ -447,7 +451,8 @@ class KRDH(lib.StreamObject):
         return (
             _cell_settings(self.cell), self.xc_dh.xc_scf,
             self.conv_tol, self.conv_tol_grad, self.grids_level,
-            type(self.kpts).__name__, len(self.kpts), _full_bz_kpts(self.kpts).tobytes(),
+            type(self.kpts).__name__, getattr(self.kpts, 'time_reversal', None),
+            len(self.kpts), _full_bz_kpts(self.kpts).tobytes(),
             self.df_backend, repr(self.auxbasis), self.exxdiv,
         )
 

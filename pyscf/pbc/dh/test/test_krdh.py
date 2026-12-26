@@ -25,6 +25,7 @@ import pytest
 from pyscf.lib import logger
 from pyscf.pbc import dft, gto, mp, scf
 from pyscf.pbc.dh import KRDH, DoubleHybridFunctional, KappaKMP2, parse_dh_xc
+from pyscf.pbc.lib import kpts as libkpts
 
 CONV_TOL = 1e-11
 
@@ -281,6 +282,22 @@ def test_assigned_reference_is_checked(cell, kpts):
     for error, match, mf in refused:
         with pytest.raises(error, match=match):
             dh.mf_s = mf
+
+
+def test_assigned_reference_needs_the_same_time_reversal_symmetry():
+    cell = h2_cell()
+    reduced = cell.make_kpts([2, 1, 1], time_reversal_symmetry=True)
+    other = h2_cell()
+    unreduced = libkpts.make_kpts(other, other.make_kpts([2, 1, 1]), time_reversal_symmetry=False)
+    mf = scf_reference(other, unreduced, 'PBE')
+    dh = KRDH(cell, xc='PBE, PBE + 0.2*MP2', kpts=reduced, conv_tol=CONV_TOL)
+    with pytest.raises(ValueError, match='other k-points'):
+        dh.mf_s = mf
+
+    dh.run_scf()
+    dh.kpts = libkpts.make_kpts(cell, cell.make_kpts([2, 1, 1]), time_reversal_symmetry=False)
+    dh.kernel()
+    assert dh.mf_s.kpts.time_reversal is False
 
 
 def test_functional_without_pt2_part_is_reported(cell, kpts):
