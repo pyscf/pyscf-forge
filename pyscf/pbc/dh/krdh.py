@@ -19,7 +19,6 @@
 """Restricted periodic double-hybrid DFT with k-point sampling."""
 from __future__ import annotations
 
-import dis
 import inspect
 import numbers
 import tempfile
@@ -65,7 +64,7 @@ _LPNO_LO_METHODS = {'kscdm': 'make_lo_kscdm', 'kpipek': 'make_lo_kpipek'}
 _LPNO_ADAPTER_KEYS = ('kmesh', 'lo_method', 'lo_builder', 'lo_coeff')
 _LPNO_RESERVED_KEYS = {
     'frozen', 'kappa',
-    'cell', 'mol', 'kpts', 'nkpts', 'with_df',
+    'cell', 'mf', 'mol', 'kpts', 'nkpts', 'with_df',
     'mo_coeff', 'mo_energy', 'mo_occ', 'nocc', 'nmo', 'nlo', 'nlo_per_cell', 'foo', 's1e',
     'converged', 't1', 't2', 'pair_data', 'pno_coeff', 'osv_coeff',
     'e_hf', 'e_tot', 'e_corr', 'e_corr_os', 'e_corr_ss', 'e_corr_singles',
@@ -167,25 +166,26 @@ def _resolve_lpno_frozen(frozen, nocc_k, backend):
     return int(frozen)
 
 
-def _check_lpno_solver_options(mp_cls, options):
-    """Refuse options that are not settable attributes of ``mp_cls``.
+def _unknown_lpno_option(mp_cls, key):
+    return ValueError(f'Unknown {mp_cls.__name__} option in lpno_kwargs: {key!r}.')
 
-    This runs before the SCF, when ``mp_cls`` cannot be built yet, so instance
-    attributes are found from ``_keys`` and the assignments in its constructors.
+
+def _check_lpno_solver_options(mp_cls, options):
+    """Refuse options that ``mp_cls`` does not declare, before the SCF.
+
+    ``mp_cls`` cannot be built without the SCF, so a name is known if it is in
+    ``_keys``, a class attribute or an optional constructor argument.
     """
     declared = {name for cls in mp_cls.__mro__ for name in vars(cls).get('_keys', ())}
-    assigned = {
-        step.argval
-        for cls in mp_cls.__mro__
-        for name, method in vars(cls).items()
-        if name in ('__init__', '_reset_run_state') and inspect.isfunction(method)
-        for step in dis.get_instructions(method) if step.opname == 'STORE_ATTR'}
+    declared.update(
+        name for name, parameter in inspect.signature(mp_cls.__init__).parameters.items()
+        if parameter.default is not parameter.empty)
     for key in options:
         attr = inspect.getattr_static(mp_cls, key, None)
         read_only = isinstance(attr, property) and attr.fset is None
-        known = key in declared or key in assigned or hasattr(mp_cls, key)
+        known = key in declared or hasattr(mp_cls, key)
         if not known or read_only or callable(getattr(mp_cls, key, None)):
-            raise ValueError(f'Unknown {mp_cls.__name__} option in lpno_kwargs: {key!r}.')
+            raise _unknown_lpno_option(mp_cls, key)
 
 
 def _same_kpts(kpts, other):
@@ -734,6 +734,8 @@ class KRDH(lib.StreamObject):
             kwargs['kappa'] = self.effective_kappa
         pt = self._inherit(mp_cls(self.mf_s, lo_coeff, **kwargs))
         for key, val in options.items():
+            if not hasattr(pt, key):
+                raise _unknown_lpno_option(mp_cls, key)
             setattr(pt, key, val)
         pt.check_sanity()
         return pt
