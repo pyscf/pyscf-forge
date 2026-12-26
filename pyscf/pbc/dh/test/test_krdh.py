@@ -17,9 +17,12 @@
 #
 
 """End-to-end checks of KRDH against PySCF KRKS + KMP2 and between equivalent inputs."""
+import io
+
 import numpy as np
 import pytest
 
+from pyscf.lib import logger
 from pyscf.pbc import dft, gto, mp, scf
 from pyscf.pbc.dh import KRDH, DoubleHybridFunctional, KappaKMP2, parse_dh_xc
 
@@ -107,6 +110,14 @@ def test_functional_object_matches_name_and_carries_kappa(cell, kpts):
     kappa_custom = run(cell, DoubleHybridFunctional(kappa=1.1, **spec), kpts)
     assert kappa_custom.e_tot == pytest.approx(kappa_named.e_tot, abs=1e-9)
     assert named.e_pt2 < kappa_named.e_pt2 < 0
+
+
+def test_hyphenated_wb97x_2_keeps_its_pt2_part(cell, kpts):
+    named = run(cell, 'wB97X_2', kpts)
+    hyphenated = run(cell, 'wB97X-2', kpts)
+    assert hyphenated.e_pt2 == pytest.approx(named.e_pt2, abs=1e-9)
+    assert hyphenated.e_tot == pytest.approx(named.e_tot, abs=1e-9)
+    assert hyphenated.e_pt2 < 0
 
 
 @pytest.mark.parametrize('time_reversal', [False, True])
@@ -229,6 +240,15 @@ def test_unsafe_references_are_refused(cell, kpts):
     dh.mf_s = mf
     with pytest.raises(RuntimeError, match='fractional occupations'):
         dh.kernel()
+
+
+def test_functional_without_pt2_part_is_reported(cell, kpts):
+    xc = DoubleHybridFunctional(xc_scf='PBE', c_os=0.5, c_ss=0.2)
+    dh = KRDH(cell, xc=xc, kpts=kpts)
+    dh.stdout, dh.verbose = io.StringIO(), logger.WARN
+    dh.kernel()
+    assert dh.e_pt2 == 0.0
+    assert 'has no PT2 part' in dh.stdout.getvalue()
 
 
 def test_unsupported_inputs_are_refused(cell, kpts):

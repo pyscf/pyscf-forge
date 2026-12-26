@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 
 from pyscf.dh.xccode import parse_xc_dh
 
-_XCCODE_NAMES = {'HFMP2': 'MP2', 'PBE0QIDH': 'PBE-QIDH'}
+_XCCODE_NAMES = {'HFMP2': 'MP2', 'PBE0QIDH': 'PBE-QIDH', 'WB97X2': 'wB97X_2'}
 _D3_IN_PARENTHESES = re.compile(r'(?<!DFT)D3\((BJ|ZERO)\)$', re.IGNORECASE)
 
 
@@ -81,9 +81,9 @@ def is_pure_hf(xc: str) -> bool:
 
 
 def _xccode_name(name):
-    """Spell the common names HF-MP2, PBE0-QIDH and X-D3(BJ) the way xccode does.
+    """Spell the common names HF-MP2, PBE0-QIDH, wB97X-2 and X-D3(BJ) the way xccode does.
 
-    xccode reads 'HF-MP2' as HF minus MP2.
+    xccode reads 'HF-MP2' as HF minus MP2 and 'wB97X-2' as wB97X minus 2.
     """
     name = _D3_IN_PARENTHESES.sub(r'D3\1', name.strip())
     return _XCCODE_NAMES.get(re.sub(r'[-_\s]', '', name).upper(), name)

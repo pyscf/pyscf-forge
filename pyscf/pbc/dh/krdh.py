@@ -663,6 +663,8 @@ class KRDH(lib.StreamObject):
         """PT2 energy scaled by the functional; 0 if the functional has no PT2 part."""
         xc = self.xc_dh
         if not xc.eval_pt2:
+            logger.warn(self, 'Functional %s has no PT2 part (c_pt2 = %s, c_os = %s, c_ss = %s).',
+                        xc.name, xc.c_pt2, xc.c_os, xc.c_ss)
             self.e_corr_os = self.e_corr_ss = self.e_pt2 = 0.0
             return self.e_pt2
         self._check_pt2_options()
