@@ -31,6 +31,9 @@ def get_bp_domain(mol, mos, s1e=None, bp_thr=0.999,
                   q_thr=None, atmlst=None):
     """BP domains based on the magnitude of partial Mulliken charges, which can be negative.
 
+    Atoms are added by distance from the center, one shell of equally distant atoms at
+    a time, so that symmetry-equivalent orbitals get equivalent domains.
+
     ``s1e`` is an array or any object that supports ``s1e @ x`` and ``s1e[np.ix_(p, q)]``.
     """
     if s1e is None:
@@ -67,13 +70,17 @@ def get_bp_domain(mol, mos, s1e=None, bp_thr=0.999,
 
         if av < bp_thr:
             r12 = minimum_image_vectors(coords - coords[center_id], lattice)
-            for iatm in np.argsort(np.linalg.norm(r12, axis=1)):
-                a = atmlst[iatm]
-                if a not in _atms:
-                    _atms = np.append(_atms, a)
-                    av = _compute_av(mol, s1e, _atms, s_orbi)
-                    if av >= bp_thr:
-                        break
+            dist = np.linalg.norm(r12, axis=1)
+            order = np.argsort(dist, kind='stable')
+            shells = np.split(order, np.flatnonzero(np.diff(dist[order]) > 1e-4) + 1)
+            for shell in shells:
+                new_atms = np.setdiff1d(atmlst[shell], _atms)
+                if new_atms.size == 0:
+                    continue
+                _atms = np.append(_atms, new_atms)
+                av = _compute_av(mol, s1e, _atms, s_orbi)
+                if av >= bp_thr:
+                    break
         bp_atmlst.append(_atms)
 
     return list_to_array(bp_atmlst)
