@@ -78,7 +78,7 @@ class LocalMP2Base(MP2):
     _keys = {'lo_coeff', 'thresh_osv', 'with_df', 'mo_energy', 'max_cycle',
              'conv_tol', 'converged', '_s1e', '_foo', 'thresh_distpair',
              'OSV', 'PairDomain', 'thresh_foo', '_e_pair', '_e_pair_ss',
-             '_e_pair_os', '_pair_mask', 'chkfile', 'dipole_mode', 'kmesh', 'pair_data'}
+             '_e_pair_os', '_pair_mask', 'chkfile', 'dipole_mode', 'kmesh', 'pair_data', 'cell'}
 
     def __init__(self, mf, lo_coeff, frozen=None):
         MP2.__init__(self, mf, frozen=frozen)
