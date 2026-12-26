@@ -157,8 +157,8 @@ def s2k_mo_coeff(cell, kpts, mo_coeff, kmesh=None):
             MO coeff matrx in the supercell AO basis, i.e.,
                 mo_coeff.shape[0] == Nk * cell.nao_nr()
         kmesh (list or np.ndarray):
-            k-point mesh of kpts. If None, it is inferred, which can return a
-            smaller mesh without raising for long meshes.
+            k-point mesh of kpts. If None, it is inferred. The inference can
+            return a smaller mesh for long meshes, which raises ValueError.
 
     Returns:
         kmo_coeff (np.ndarray):
