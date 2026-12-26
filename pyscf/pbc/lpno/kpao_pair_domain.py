@@ -21,8 +21,6 @@
 
 """Pair-domain builders for periodic PAO-basis OSVs."""
 
-from functools import reduce
-
 import numpy as np
 from pyscf import lib
 from pyscf.lib import logger
@@ -32,12 +30,9 @@ from pyscf.pbc.lpno.kpair_domain import (
     PairDomain_kPNO,
     PairDomain_kdOSV,
     PeriodicPairIndex,
+    PSVPairCollector,
 )
-from pyscf.pbc.lpno.kappa import kappa_amp_factor, kappa_damp, kappa_g
-from pyscf.pbc.lpno.pno import get_pno1
 from pyscf.pbc.lpno.tools import safe_eigh
-
-einsum = lib.einsum
 
 
 def _get_pao_osv_projector(osv, pao, orb_idx):
@@ -351,20 +346,12 @@ def get_kpsv_eri_pao_projected(
 ):
     """Build periodic PSV and PNO pair data from PAO-basis OSVs."""
     del vir_energy
-    with_pno = pno_param is not None
     nosv = osv.nosv
-
-    strong_pair_mask = np.zeros((nlo_per_cell, nlo), dtype=bool)
-    es = [{} for _ in range(nlo_per_cell)]
-    ws = [{} for _ in range(nlo_per_cell)]
-    Ks = [{} for _ in range(nlo_per_cell)]
-    epair_psv_ss = np.zeros((nlo_per_cell, nlo))
-    epair_psv_os = np.zeros((nlo_per_cell, nlo))
-    epair_pno_ss = np.zeros((nlo_per_cell, nlo))
-    epair_pno_os = np.zeros((nlo_per_cell, nlo))
+    pairs = PSVPairCollector(
+        osv, pair_mask, occ_energy, pno_param, nlo_per_cell, nlo,
+        thresh_weakpair, with_ex_ene, keep_weak_domains, kappa, pair_index)
     ref_projector_cache = {}
     orbital_block_cache = {}
-    deferred_weak = {}
 
     def orbital_projector(orb_idx):
         orb_idx = int(orb_idx)
@@ -382,105 +369,16 @@ def get_kpsv_eri_pao_projected(
                 occ_idx, orbital_projector(orb_idx))
         return orbital_block_cache[block_key]
 
-    def compress_strong(i, j, fac, epsv, wpsv, Kpsv, t2psv, k_pno_in,
-                        eij_psv_os, eij_psv_ss):
-        strong_pair_mask[i, j] = True
-        if with_pno:
-            epno, upno = get_pno1(k_pno_in, t2psv, epsv, ieqj=(i == j), **pno_param)
-            wpno = lib.dot(wpsv, upno)
-            Kpno = reduce(lib.dot, (upno.T.conj(), Kpsv, upno))
-            if kappa is None:
-                Tpno = Kpno / (occ_energy[i] + occ_energy[j]
-                               - (epno[:, None] + epno))
-                ed_pno = einsum("ab,ab->", Tpno, Kpno).real
-                ex_pno = (-einsum("ab,ba->", Tpno, Kpno).real
-                          if with_ex_ene else 0)
-            else:
-                delta_pno = (epno[:, None] + epno) - (occ_energy[i] + occ_energy[j])
-                w_pno = kappa_g(delta_pno, kappa)
-                ed_pno = -einsum("ab,ab,ab->", Kpno, Kpno, w_pno).real
-                ex_pno = (einsum("ab,ba,ab->", Kpno, Kpno, w_pno).real
-                          if with_ex_ene else 0)
-            eij_pno_os = ed_pno * fac
-            eij_pno_ss = (ed_pno + ex_pno) * fac
-            epair_pno_os[i, j] = eij_psv_os - eij_pno_os
-            epair_pno_ss[i, j] = eij_psv_ss - eij_pno_ss
-            es[i][j], ws[i][j], Ks[i][j] = epno, wpno, Kpno
-        else:
-            es[i][j], ws[i][j], Ks[i][j] = epsv, wpsv, Kpsv
-
-    def finish_pair(i, j, fac, epsv, wpsv, Kpsv):
-        if kappa is None:
-            t2psv = Kpsv / (occ_energy[i] + occ_energy[j]
-                            - (epsv[:, None] + epsv))
-            ed = einsum("ab,ab->", t2psv, Kpsv).real
-            ex = -einsum("ab,ba->", t2psv, Kpsv).real if with_ex_ene else 0
-            k_pno_in = Kpsv
-        else:
-            delta_psv = (epsv[:, None] + epsv) - (occ_energy[i] + occ_energy[j])
-            t2psv = -Kpsv * kappa_amp_factor(delta_psv, kappa)
-            w_psv = kappa_g(delta_psv, kappa)
-            ed = -einsum("ab,ab,ab->", Kpsv, Kpsv, w_psv).real
-            ex = einsum("ab,ba,ab->", Kpsv, Kpsv, w_psv).real if with_ex_ene else 0
-            k_pno_in = Kpsv * kappa_damp(delta_psv, kappa)
-        eij_psv_os = ed * fac
-        eij_psv_ss = (ed + ex) * fac
-        eij_psv = eij_psv_os + eij_psv_ss
-        epair_psv_os[i, j] = eij_psv_os
-        epair_psv_ss[i, j] = eij_psv_ss
-
-        swap = pair_index.swap_ref_pair(i, j) if pair_index is not None else None
-        partner_strong = swap is not None and bool(strong_pair_mask[swap])
-        if abs(eij_psv) < thresh_weakpair and not partner_strong:
-            strong_pair_mask[i, j] = False
-            if swap is not None and swap in deferred_weak:
-                rec = deferred_weak.pop(swap)
-                if keep_weak_domains:
-                    es[swap[0]][swap[1]], ws[swap[0]][swap[1]], Ks[swap[0]][swap[1]] = (
-                        rec[1], rec[2], rec[3])
-                    es[i][j], ws[i][j], Ks[i][j] = epsv, wpsv, Kpsv
-            elif swap is not None and swap != (i, j) and pair_mask[swap]:
-                deferred_weak[(i, j)] = (
-                    fac, epsv, wpsv, Kpsv, t2psv, k_pno_in, eij_psv_os, eij_psv_ss)
-            elif keep_weak_domains:
-                es[i][j], ws[i][j], Ks[i][j] = epsv, wpsv, Kpsv
-            return
-
-        compress_strong(
-            i, j, fac, epsv, wpsv, Kpsv, t2psv, k_pno_in, eij_psv_os, eij_psv_ss)
-        if swap is not None and swap in deferred_weak:
-            rec = deferred_weak.pop(swap)
-            compress_strong(swap[0], swap[1], *rec)
-
     if hasattr(eris, "stream_pao_q") and getattr(pao, "_use_toeplitz", False):
         diag_uncompressed, psv_pairs, kpsv_map = _build_kpsv_eri_pao_direct(
             osv, eris, pao, pair_mask, thresh_psv_lindep, compress_diagpair)
 
         for i in diag_uncompressed:
-            es[i][i] = osv.e[i]
-            ws[i][i] = np.eye(osv.u[i].shape[1])
-            Ks[i][i] = kpsv_map.pop((i, i))
-            strong_pair_mask[i, i] = True
+            pairs.add_uncompressed_diagonal(i, kpsv_map.pop((i, i)))
 
         for i, j, fac, epsv, wpsv in psv_pairs:
-            finish_pair(i, j, fac, epsv, wpsv, kpsv_map.pop((i, j)))
-
-        if keep_weak_domains:
-            for (i, j), rec in deferred_weak.items():
-                es[i][j], ws[i][j], Ks[i][j] = rec[1], rec[2], rec[3]
-        deferred_weak.clear()
-
-        epair_psv = lib.tag_array(
-            epair_psv_ss + epair_psv_os,
-            e_corr_ss=epair_psv_ss,
-            e_corr_os=epair_psv_os,
-        )
-        epair_pno = lib.tag_array(
-            epair_pno_ss + epair_pno_os,
-            e_corr_ss=epair_pno_ss,
-            e_corr_os=epair_pno_os,
-        )
-        return strong_pair_mask, es, ws, Ks, epair_psv, epair_pno
+            pairs.finish_pair(i, j, fac, epsv, wpsv, kpsv_map.pop((i, j)))
+        return pairs.results()
 
     for j in range(nlo):
         j_proj = None
@@ -491,13 +389,10 @@ def get_kpsv_eri_pao_projected(
             fac = 1 if i == j else 2
 
             if i == j and not compress_diagpair:
-                es[i][j] = osv.e[i]
-                ws[i][j] = np.eye(osv.u[i].shape[1])
                 iALR, iALI = orbital_projected_block(i, i)
                 Kii = np.empty((nosv[i], nosv[i]))
                 zdotCNtoR(iALR, iALI, iALR.T, iALI.T, cR=Kii)
-                Ks[i][j] = Kii
-                strong_pair_mask[i, j] = True
+                pairs.add_uncompressed_diagonal(i, Kii)
                 continue
 
             s = np.eye(nosv[i] + nosv[j])
@@ -537,25 +432,9 @@ def get_kpsv_eri_pao_projected(
             Kpsv = np.empty((iALR.shape[0], jBLR.shape[0]))
             zdotCNtoR(iALR, iALI, jBLR.T, jBLI.T, cR=Kpsv)
             del iALR, iALI, jBLR, jBLI, upsv
-            finish_pair(i, j, fac, epsv, wpsv, Kpsv)
+            pairs.finish_pair(i, j, fac, epsv, wpsv, Kpsv)
 
-    if keep_weak_domains:
-        for (i, j), rec in deferred_weak.items():
-            es[i][j], ws[i][j], Ks[i][j] = rec[1], rec[2], rec[3]
-    deferred_weak.clear()
-
-    epair_psv = lib.tag_array(
-        epair_psv_ss + epair_psv_os,
-        e_corr_ss=epair_psv_ss,
-        e_corr_os=epair_psv_os,
-    )
-    epair_pno = lib.tag_array(
-        epair_pno_ss + epair_pno_os,
-        e_corr_ss=epair_pno_ss,
-        e_corr_os=epair_pno_os,
-    )
-
-    return strong_pair_mask, es, ws, Ks, epair_psv, epair_pno
+    return pairs.results()
 
 
 class PairDomain_kdOSV_PAOBasis(PairDomain_kdOSV):
@@ -673,15 +552,8 @@ class PairDomain_kPNO_PAOBasis(PairDomain_kPNO):
             self.epair_pno_os = self.epair_pno.e_corr_os
 
         self.npsv = np.zeros((self.nlo_per_cell, self.nlo), dtype=np.int32)
-        self.pair_shape = {}
-        for i in range(self.nlo_per_cell):
-            for j in range(self.nlo):
-                if self.pair_mask_strong[i, j]:
-                    n_pno = self.e[i][j].size
-                    self.npsv[i, j] = n_pno
-                    self.pair_shape[(i, j)] = (n_pno, n_pno)
-                else:
-                    self.pair_shape[(i, j)] = (0, 0)
+        for i, j in self.loop_strong_pairs():
+            self.npsv[i, j] = self.e[i][j].size
 
     def get_u(self, i, j):
         """PNO coefficients of pair (i, j) over the supercell canonical virtual orbitals."""

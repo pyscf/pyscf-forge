@@ -307,6 +307,142 @@ def get_kdosv_eris(osv, eris, near_list, with_K=True, with_J=True):
     return K, J
 
 
+class PSVPairCollector:
+    """Collect the PSV or PNO data of the reference-cell pairs as they are built.
+
+    A pair is weak if its PSV energy is below ``thresh_weakpair`` and its swap
+    partner is not strong. A weak pair whose partner is still to come is held,
+    and is compressed if the partner turns out to be strong.
+    """
+
+    def __init__(self, osv, pair_mask, occ_energy, pno_param, nlo_per_cell, nlo,
+                 thresh_weakpair, with_ex_ene, keep_weak_domains, kappa, pair_index):
+        self.osv = osv
+        self.pair_mask = pair_mask
+        self.occ_energy = occ_energy
+        self.pno_param = pno_param
+        self.thresh_weakpair = thresh_weakpair
+        self.with_ex_ene = with_ex_ene
+        self.keep_weak_domains = keep_weak_domains
+        self.kappa = kappa
+        self.pair_index = pair_index
+
+        self.strong_pair_mask = np.zeros((nlo_per_cell, nlo), dtype=bool)
+        self.es = [{} for _ in range(nlo_per_cell)]
+        self.ws = [{} for _ in range(nlo_per_cell)]
+        self.Ks = [{} for _ in range(nlo_per_cell)]
+        self.epair_psv_ss = np.zeros((nlo_per_cell, nlo))
+        self.epair_psv_os = np.zeros((nlo_per_cell, nlo))
+        self.epair_pno_ss = np.zeros((nlo_per_cell, nlo))
+        self.epair_pno_os = np.zeros((nlo_per_cell, nlo))
+        self.deferred_weak = {}
+
+    def add_uncompressed_diagonal(self, i, K):
+        self.es[i][i] = self.osv.e[i]
+        self.ws[i][i] = np.eye(self.osv.u[i].shape[1])
+        self.Ks[i][i] = K
+        self.strong_pair_mask[i, i] = True
+
+    def compress_strong(self, i, j, fac, epsv, wpsv, Kpsv, t2psv, k_pno_in,
+                        eij_psv_os, eij_psv_ss):
+        self.strong_pair_mask[i, j] = True
+        if self.pno_param is None:
+            self.es[i][j], self.ws[i][j], self.Ks[i][j] = epsv, wpsv, Kpsv
+            return
+
+        occ_energy = self.occ_energy
+        epno, upno = get_pno1(k_pno_in, t2psv, epsv, ieqj=(i == j), **self.pno_param)
+
+        wpno = lib.dot(wpsv, upno)
+        Kpno = reduce(lib.dot, (upno.T.conj(), Kpsv, upno))
+
+        if self.kappa is None:
+            Tpno = Kpno / (
+                occ_energy[i] + occ_energy[j] - (epno[:, None] + epno)
+            )
+            ed_pno = einsum("ab,ab->", Tpno, Kpno).real
+            ex_pno = -einsum("ab,ba->", Tpno, Kpno).real if self.with_ex_ene else 0
+        else:
+            delta_pno = (epno[:, None] + epno) - (occ_energy[i] + occ_energy[j])
+            w_pno = kappa_g(delta_pno, self.kappa)
+            ed_pno = -einsum("ab,ab,ab->", Kpno, Kpno, w_pno).real
+            ex_pno = (einsum("ab,ba,ab->", Kpno, Kpno, w_pno).real
+                      if self.with_ex_ene else 0)
+        eij_pno_os = ed_pno * fac
+        eij_pno_ss = (ed_pno + ex_pno) * fac
+
+        self.epair_pno_os[i, j] = eij_psv_os - eij_pno_os
+        self.epair_pno_ss[i, j] = eij_psv_ss - eij_pno_ss
+
+        self.es[i][j], self.ws[i][j], self.Ks[i][j] = epno, wpno, Kpno
+
+    def finish_pair(self, i, j, fac, epsv, wpsv, Kpsv):
+        occ_energy = self.occ_energy
+        if self.kappa is None:
+            t2psv = Kpsv / (occ_energy[i] + occ_energy[j] - (epsv[:, None] + epsv))
+            ed = einsum("ab,ab->", t2psv, Kpsv).real
+            ex = -einsum("ab,ba->", t2psv, Kpsv).real if self.with_ex_ene else 0
+            k_pno_in = Kpsv
+        else:
+            delta_psv = (epsv[:, None] + epsv) - (occ_energy[i] + occ_energy[j])
+            t2psv = -Kpsv * kappa_amp_factor(delta_psv, self.kappa)
+            w_psv = kappa_g(delta_psv, self.kappa)
+            ed = -einsum("ab,ab,ab->", Kpsv, Kpsv, w_psv).real
+            ex = (einsum("ab,ba,ab->", Kpsv, Kpsv, w_psv).real
+                  if self.with_ex_ene else 0)
+            k_pno_in = Kpsv * kappa_damp(delta_psv, self.kappa)
+        eij_psv_os = ed * fac
+        eij_psv_ss = (ed + ex) * fac
+        eij_psv = eij_psv_os + eij_psv_ss
+        self.epair_psv_os[i, j] = eij_psv_os
+        self.epair_psv_ss[i, j] = eij_psv_ss
+
+        es, ws, Ks = self.es, self.ws, self.Ks
+        deferred_weak = self.deferred_weak
+        pair_index = self.pair_index
+        swap = pair_index.swap_ref_pair(i, j) if pair_index is not None else None
+        partner_strong = swap is not None and bool(self.strong_pair_mask[swap])
+        if abs(eij_psv) < self.thresh_weakpair and not partner_strong:
+            self.strong_pair_mask[i, j] = False
+            if swap is not None and swap in deferred_weak:
+                rec = deferred_weak.pop(swap)
+                if self.keep_weak_domains:
+                    es[swap[0]][swap[1]], ws[swap[0]][swap[1]], Ks[swap[0]][swap[1]] = (
+                        rec[1], rec[2], rec[3])
+                    es[i][j], ws[i][j], Ks[i][j] = epsv, wpsv, Kpsv
+            elif swap is not None and swap != (i, j) and self.pair_mask[swap]:
+                deferred_weak[(i, j)] = (
+                    fac, epsv, wpsv, Kpsv, t2psv, k_pno_in, eij_psv_os, eij_psv_ss)
+            elif self.keep_weak_domains:
+                es[i][j], ws[i][j], Ks[i][j] = epsv, wpsv, Kpsv
+            return
+
+        self.compress_strong(
+            i, j, fac, epsv, wpsv, Kpsv, t2psv, k_pno_in, eij_psv_os, eij_psv_ss)
+        if swap is not None and swap in deferred_weak:
+            rec = deferred_weak.pop(swap)
+            self.compress_strong(swap[0], swap[1], *rec)
+
+    def results(self):
+        """Return ``(strong_pair_mask, es, ws, Ks, epair_psv, epair_pno)``."""
+        if self.keep_weak_domains:
+            for (i, j), rec in self.deferred_weak.items():
+                self.es[i][j], self.ws[i][j], self.Ks[i][j] = rec[1], rec[2], rec[3]
+        self.deferred_weak.clear()
+
+        epair_psv = lib.tag_array(
+            self.epair_psv_ss + self.epair_psv_os,
+            e_corr_ss=self.epair_psv_ss,
+            e_corr_os=self.epair_psv_os,
+        )
+        epair_pno = lib.tag_array(
+            self.epair_pno_ss + self.epair_pno_os,
+            e_corr_ss=self.epair_pno_ss,
+            e_corr_os=self.epair_pno_os,
+        )
+        return self.strong_pair_mask, self.es, self.ws, self.Ks, epair_psv, epair_pno
+
+
 def get_kpsv_eri(
     osv,
     eris,
@@ -328,91 +464,10 @@ def get_kpsv_eri(
     Calculate PSV/PNO ERIs for k-point calculations by looping over reference
     cell orbitals `i` and all supercell orbitals `j`.
     """
-    with_pno = pno_param is not None
     nosv = osv.nosv
-
-    strong_pair_mask = np.zeros((nlo_per_cell, nlo), dtype=bool)
-    es = [{} for _ in range(nlo_per_cell)]
-    ws = [{} for _ in range(nlo_per_cell)]
-    Ks = [{} for _ in range(nlo_per_cell)]
-    epair_psv_ss = np.zeros((nlo_per_cell, nlo))
-    epair_psv_os = np.zeros((nlo_per_cell, nlo))
-    epair_pno_ss = np.zeros((nlo_per_cell, nlo))
-    epair_pno_os = np.zeros((nlo_per_cell, nlo))
-
-    deferred_weak = {}
-
-    def compress_strong(i, j, fac, epsv, wpsv, Kpsv, t2psv, k_pno_in,
-                        eij_psv_os, eij_psv_ss):
-        strong_pair_mask[i, j] = True
-        if with_pno:
-            epno, upno = get_pno1(k_pno_in, t2psv, epsv, ieqj=(i == j), **pno_param)
-
-            wpno = lib.dot(wpsv, upno)
-            Kpno = reduce(lib.dot, (upno.T.conj(), Kpsv, upno))
-
-            if kappa is None:
-                Tpno = Kpno / (
-                    occ_energy[i] + occ_energy[j] - (epno[:, None] + epno)
-                )
-                ed_pno = einsum("ab,ab->", Tpno, Kpno).real
-                ex_pno = -einsum("ab,ba->", Tpno, Kpno).real if with_ex_ene else 0
-            else:
-                delta_pno = (epno[:, None] + epno) - (occ_energy[i] + occ_energy[j])
-                w_pno = kappa_g(delta_pno, kappa)
-                ed_pno = -einsum("ab,ab,ab->", Kpno, Kpno, w_pno).real
-                ex_pno = einsum("ab,ba,ab->", Kpno, Kpno, w_pno).real if with_ex_ene else 0
-            eij_pno_os = ed_pno * fac
-            eij_pno_ss = (ed_pno + ex_pno) * fac
-
-            epair_pno_os[i, j] = eij_psv_os - eij_pno_os
-            epair_pno_ss[i, j] = eij_psv_ss - eij_pno_ss
-
-            es[i][j], ws[i][j], Ks[i][j] = epno, wpno, Kpno
-        else:
-            es[i][j], ws[i][j], Ks[i][j] = epsv, wpsv, Kpsv
-
-    def finish_pair(i, j, fac, epsv, wpsv, Kpsv):
-        if kappa is None:
-            t2psv = Kpsv / (occ_energy[i] + occ_energy[j] - (epsv[:, None] + epsv))
-            ed = einsum("ab,ab->", t2psv, Kpsv).real
-            ex = -einsum("ab,ba->", t2psv, Kpsv).real if with_ex_ene else 0
-            k_pno_in = Kpsv
-        else:
-            delta_psv = (epsv[:, None] + epsv) - (occ_energy[i] + occ_energy[j])
-            t2psv = -Kpsv * kappa_amp_factor(delta_psv, kappa)
-            w_psv = kappa_g(delta_psv, kappa)
-            ed = -einsum("ab,ab,ab->", Kpsv, Kpsv, w_psv).real
-            ex = einsum("ab,ba,ab->", Kpsv, Kpsv, w_psv).real if with_ex_ene else 0
-            k_pno_in = Kpsv * kappa_damp(delta_psv, kappa)
-        eij_psv_os = ed * fac
-        eij_psv_ss = (ed + ex) * fac
-        eij_psv = eij_psv_os + eij_psv_ss
-        epair_psv_os[i, j] = eij_psv_os
-        epair_psv_ss[i, j] = eij_psv_ss
-
-        swap = pair_index.swap_ref_pair(i, j) if pair_index is not None else None
-        partner_strong = swap is not None and bool(strong_pair_mask[swap])
-        if abs(eij_psv) < thresh_weakpair and not partner_strong:
-            strong_pair_mask[i, j] = False
-            if swap is not None and swap in deferred_weak:
-                rec = deferred_weak.pop(swap)
-                if keep_weak_domains:
-                    es[swap[0]][swap[1]], ws[swap[0]][swap[1]], Ks[swap[0]][swap[1]] = (
-                        rec[1], rec[2], rec[3])
-                    es[i][j], ws[i][j], Ks[i][j] = epsv, wpsv, Kpsv
-            elif swap is not None and swap != (i, j) and pair_mask[swap]:
-                deferred_weak[(i, j)] = (
-                    fac, epsv, wpsv, Kpsv, t2psv, k_pno_in, eij_psv_os, eij_psv_ss)
-            elif keep_weak_domains:
-                es[i][j], ws[i][j], Ks[i][j] = epsv, wpsv, Kpsv
-            return
-
-        compress_strong(
-            i, j, fac, epsv, wpsv, Kpsv, t2psv, k_pno_in, eij_psv_os, eij_psv_ss)
-        if swap is not None and swap in deferred_weak:
-            rec = deferred_weak.pop(swap)
-            compress_strong(swap[0], swap[1], *rec)
+    pairs = PSVPairCollector(
+        osv, pair_mask, occ_energy, pno_param, nlo_per_cell, nlo,
+        thresh_weakpair, with_ex_ene, keep_weak_domains, kappa, pair_index)
 
     for i in range(nlo_per_cell):
         ivLR, ivLI = eris.get_occ_blk(i, i + 1)
@@ -425,14 +480,11 @@ def get_kpsv_eri(
             fac = 1 if i == j else 2
 
             if i == j and not compress_diagpair:
-                es[i][j] = osv.e[i]
-                ws[i][j] = np.eye(osv.u[i].shape[1])
                 iALR = lib.dot(osv.u[i].T.conj(), ivLR)
                 iALI = lib.dot(osv.u[i].T.conj(), ivLI)
                 Kii = np.empty((nosv[i], nosv[i]))
                 zdotCNtoR(iALR, iALI, iALR.T, iALI.T, cR=Kii)
-                Ks[i][j] = Kii
-                strong_pair_mask[i, j] = True
+                pairs.add_uncompressed_diagonal(i, Kii)
                 continue
 
             s = np.eye(nosv[i] + nosv[j])
@@ -466,21 +518,9 @@ def get_kpsv_eri(
             jBLI = lib.dot(upsv.T.conj(), jvLI)
             Kpsv = np.empty((iALR.shape[0], jBLR.shape[0]))
             zdotCNtoR(iALR, iALI, jBLR.T, jBLI.T, cR=Kpsv)
-            finish_pair(i, j, fac, epsv, wpsv, Kpsv)
+            pairs.finish_pair(i, j, fac, epsv, wpsv, Kpsv)
 
-    if keep_weak_domains:
-        for (i, j), rec in deferred_weak.items():
-            es[i][j], ws[i][j], Ks[i][j] = rec[1], rec[2], rec[3]
-    deferred_weak.clear()
-
-    epair_psv = lib.tag_array(
-        epair_psv_ss + epair_psv_os, e_corr_ss=epair_psv_ss, e_corr_os=epair_psv_os
-    )
-    epair_pno = lib.tag_array(
-        epair_pno_ss + epair_pno_os, e_corr_ss=epair_pno_ss, e_corr_os=epair_pno_os
-    )
-
-    return strong_pair_mask, es, ws, Ks, epair_psv, epair_pno
+    return pairs.results()
 
 
 MIN_DIPOLE_DISTANCE = 1.0
@@ -987,15 +1027,8 @@ class PairDomain_kPNO(lib.StreamObject):
             self.epair_pno_os = self.epair_pno.e_corr_os
 
         self.npsv = np.zeros((self.nlo_per_cell, self.nlo), dtype=np.int32)
-        self.pair_shape = {}
-        for i in range(self.nlo_per_cell):
-            for j in range(self.nlo):
-                if self.pair_mask_strong[i, j]:
-                    n_pno = self.e[i][j].size
-                    self.npsv[i, j] = n_pno
-                    self.pair_shape[(i, j)] = (n_pno, n_pno)
-                else:
-                    self.pair_shape[(i, j)] = (0, 0)
+        for i, j in self.loop_strong_pairs():
+            self.npsv[i, j] = self.e[i][j].size
 
     def loop_k(self, i, j, foo_mask=None):
         pair_index = _get_periodic_pair_index(self)
