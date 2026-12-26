@@ -233,6 +233,11 @@ class kdOSVMP2(KPointReferenceMixin, LocalMP2Base):
         cput3 = log.timer('Pair prescreen', *cput2)
         timer['Pair prescreen'] = np.asarray(cput3) - np.asarray(cput2)
 
+        pair_index = self._get_pair_index()
+        osv.get_ovlp(pair_mask=pd_mod.residual_ovlp_mask(
+            pair_index, self.foo, self.thresh_foo, pair_mask, pair_mask,
+            pair_index.expand_ref_pair_mask(pair_mask)))
+
         pair_domain = pd_mod.PairDomain_kdOSV(eris, osv, pair_mask, self.nlo_per_cell, self.nlo,
                                               list(zip(*np.where(pair_mask))),
                                               cell_sub=self._cell_sub)
