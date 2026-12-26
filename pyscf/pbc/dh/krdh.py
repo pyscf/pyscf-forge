@@ -267,8 +267,8 @@ class KRDH(lib.StreamObject):
     SCF is run again if a setting that defines it (such as the cell, the
     k-points, ``xc_scf`` or ``conv_tol``) has changed since then.
 
-    An object assigned to ``mf_s`` must be a converged SCF with the cell and
-    k-points of this driver. A functional other than ``xc_scf`` is accepted with
+    An object assigned to ``mf_s`` must be a converged KRHF or KRKS with the
+    cell and k-points of this driver. A functional other than ``xc_scf`` is accepted with
     a warning. Its other settings, such as density fitting and ``exxdiv``, are
     not checked.
 
@@ -428,8 +428,8 @@ class KRDH(lib.StreamObject):
     def _check_mf_s(self, mf):
         """Refuse a reference that is unconverged or of another cell or k-points."""
         name = self.__class__.__name__
-        if not isinstance(mf, scf.khf.KSCF):
-            raise TypeError(f'{name}.mf_s must be a k-point SCF object, got {type(mf).__name__}.')
+        if not isinstance(mf, scf.khf.KRHF) or isinstance(mf, scf.krohf.KROHF):
+            raise TypeError(f'{name}.mf_s must be a KRHF or KRKS object, got {type(mf).__name__}.')
         kpts = mf.kpts
         if _cell_settings(mf.cell)[1:] != _cell_settings(self.cell)[1:]:
             raise ValueError(f'{name}.mf_s was built for a different cell.')

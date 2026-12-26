@@ -275,6 +275,8 @@ def test_assigned_reference_is_checked(cell, kpts):
         (ValueError, 'different cell', scf_reference(h2_cell(a=2.8), kpts, xc_scf)),
         (ValueError, 'other k-points', scf_reference(cell, cell.make_kpts([4, 1, 1]), xc_scf)),
         (RuntimeError, 'did not converge', scf_reference(cell, kpts, xc_scf, max_cycle=1)),
+        (TypeError, 'KRHF or KRKS', scf.KUHF(cell, kpts)),
+        (TypeError, 'KRHF or KRKS', scf.KROHF(cell, kpts)),
     ]
     for error, match, mf in refused:
         with pytest.raises(error, match=match):
