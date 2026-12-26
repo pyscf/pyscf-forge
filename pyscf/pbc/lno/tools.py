@@ -17,9 +17,17 @@ MINAO = getattr(__config__, 'lo_iao_minao', 'minao')
 
 def get_k2s_phase(cell, kpts, kmesh=None, wrap_around=False):
     r''' Unitary phase matrix U(R,k) of k2gamma.get_phase, without building the supercell.
+
+    Raises ValueError if the cells of kmesh and the k-points differ in number.
     '''
     if kmesh is None:
         kmesh = k2gamma.kpts_to_kmesh(cell, kpts)
+    nkpts = len(np.reshape(kpts, (-1, 3)))
+    if np.prod(kmesh) != nkpts:
+        raise ValueError(
+            f'kmesh {np.asarray(kmesh).tolist()} has {np.prod(kmesh)} cells, but there are '
+            f'{nkpts} k-points. A mesh inferred from the k-points can be too small for '
+            'long meshes; pass the kmesh of the k-points.')
     r_vec_abs = k2gamma.translation_vectors_for_kmesh(cell, kmesh, wrap_around)
     return np.exp(1j * np.dot(r_vec_abs, np.asarray(kpts).T)) / np.sqrt(len(r_vec_abs))
 
@@ -199,8 +207,9 @@ class K2SDF(lib.StreamObject):
     def __init__(self, with_df, time_reversal_symmetry=True, kmesh=None):
         ''' Supercell view of the k-point density fitting integrals in with_df.
 
-        kmesh is the k-point mesh of with_df.kpts. If None, it is inferred, which
-        can return a smaller mesh without raising for long meshes.
+        kmesh is the k-point mesh of with_df.kpts. If None, it is inferred. The
+        inference can return a smaller mesh for long meshes, which raises
+        ValueError.
         '''
         self.with_df = with_df
         self.cell = with_df.cell
