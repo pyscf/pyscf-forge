@@ -242,6 +242,41 @@ def test_unsafe_references_are_refused(cell, kpts):
         dh.kernel()
 
 
+def scf_reference(cell, kpts, xc, **attributes):
+    mf = dft.KRKS(cell, kpts, xc=xc).density_fit()
+    mf.conv_tol = CONV_TOL
+    for name, value in attributes.items():
+        setattr(mf, name, value)
+    mf.kernel()
+    return mf
+
+
+def assign(dh, mf):
+    dh.stdout, dh.verbose = io.StringIO(), logger.WARN
+    dh.mf_s = mf
+    dh.kernel()
+    return dh.stdout.getvalue()
+
+
+def test_assigned_reference_is_checked(cell, kpts):
+    own = run(cell, 'B2PLYP', kpts)
+    xc_scf = own.xc_dh.xc_scf
+
+    dh = KRDH(cell, xc='B2PLYP', kpts=kpts)
+    assert 'mf_s has the functional' not in assign(dh, scf_reference(h2_cell(), kpts, xc_scf))
+    assert dh.e_tot == pytest.approx(own.e_tot, abs=1e-8)
+    assert 'mf_s has the functional PBE' in assign(dh, scf_reference(cell, kpts, 'PBE'))
+
+    refused = [
+        (ValueError, 'different cell', scf_reference(h2_cell(a=2.8), kpts, xc_scf)),
+        (ValueError, 'other k-points', scf_reference(cell, cell.make_kpts([4, 1, 1]), xc_scf)),
+        (RuntimeError, 'did not converge', scf_reference(cell, kpts, xc_scf, max_cycle=1)),
+    ]
+    for error, match, mf in refused:
+        with pytest.raises(error, match=match):
+            dh.mf_s = mf
+
+
 def test_functional_without_pt2_part_is_reported(cell, kpts):
     xc = DoubleHybridFunctional(xc_scf='PBE', c_os=0.5, c_ss=0.2)
     dh = KRDH(cell, xc=xc, kpts=kpts)

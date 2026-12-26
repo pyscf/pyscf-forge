@@ -169,6 +169,26 @@ def _resolve_lpno_frozen(frozen, mo_occ, backend):
     return int(frozen)
 
 
+def _same_kpts(kpts, other):
+    """Whether two k-point inputs have the same kind, order and coordinates."""
+    if isinstance(kpts, libkpts.KPoints) != isinstance(other, libkpts.KPoints):
+        return False
+    kpts = np.asarray(_full_bz_kpts(kpts), dtype=float).reshape(-1, 3)
+    other = np.asarray(_full_bz_kpts(other), dtype=float).reshape(-1, 3)
+    return kpts.shape == other.shape and np.allclose(kpts, other, rtol=0, atol=KPT_TOL)
+
+
+def _same_xc(xc, other):
+    """Whether two libxc code strings name the same functional."""
+    if xc == other:
+        return True
+    try:
+        (hyb, terms), (other_hyb, other_terms) = libxc.parse_xc(xc), libxc.parse_xc(other)
+    except (KeyError, ValueError):
+        return False
+    return np.allclose(hyb, other_hyb) and sorted(terms) == sorted(other_terms)
+
+
 def _check_lo_coeff(kmf, kmesh, frozen_per_kpt, lo_coeff):
     """Refuse localized orbitals that do not exactly span the active occupied space of ``kmf``.
 
@@ -225,6 +245,11 @@ class KRDH(lib.StreamObject):
     reference from an earlier :meth:`run_scf` or one assigned to ``mf_s``. The
     SCF is run again if a setting that defines it (such as the cell, the
     k-points, ``xc_scf`` or ``conv_tol``) has changed since then.
+
+    An object assigned to ``mf_s`` must be a converged SCF with the cell and
+    k-points of this driver. A functional other than ``xc_scf`` is accepted with
+    a warning. Its other settings, such as density fitting and ``exxdiv``, are
+    not checked.
 
     Args:
         cell : Cell
@@ -365,8 +390,31 @@ class KRDH(lib.StreamObject):
 
     @mf_s.setter
     def mf_s(self, mf):
+        if mf is not None:
+            self._check_mf_s(mf)
+            xc = getattr(mf, 'xc', 'HF')
+            if not _same_xc(xc, self.xc_dh.xc_scf):
+                logger.warn(self, 'mf_s has the functional %s, but %s takes its orbitals from %s.',
+                            xc, self.xc_dh.name, self.xc_dh.xc_scf)
         self._mf_s = mf
         self._mf_s_settings = None if mf is None else self._reference_settings()
+
+    def _check_mf_s(self, mf):
+        """Refuse a reference that is unconverged or of another cell or k-points."""
+        name = self.__class__.__name__
+        if not isinstance(mf, scf.khf.KSCF):
+            raise TypeError(f'{name}.mf_s must be a k-point SCF object, got {type(mf).__name__}.')
+        kpts = mf.kpts
+        if _cell_settings(mf.cell)[1:] != _cell_settings(self.cell)[1:]:
+            raise ValueError(f'{name}.mf_s was built for a different cell.')
+        if isinstance(kpts, libkpts.KPoints):
+            check_time_reversal_only(kpts, name)
+        if not _same_kpts(kpts, self.kpts):
+            raise ValueError(
+                f'{name}.mf_s has other k-points than {name}.kpts. Both need the same k-points '
+                'in the same order, and the same use of symmetry.')
+        if not mf.converged:
+            raise RuntimeError(f'{name}.mf_s SCF did not converge')
 
     def _reference_settings(self):
         """Settings that define ``mf_s``, as a tuple that compares by value."""
@@ -513,6 +561,8 @@ class KRDH(lib.StreamObject):
             self.reset()
         if self.mf_s is None:
             self.run_scf(**kwargs)
+        else:
+            self._check_mf_s(self.mf_s)
 
     def check_reference(self):
         """Return the indirect gap after checking that the reference is gapped and integer-occupied."""
