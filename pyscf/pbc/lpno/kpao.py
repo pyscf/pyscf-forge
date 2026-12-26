@@ -555,9 +555,6 @@ class PeriodicPAO:
         )
         return projected.reshape(rows.shape[0], cells.size, self.npao_cell)[:, where, l_pao]
 
-    def get_orbital_pao_coeff(self, global_lo_idx):
-        return self.get_pao_coeff(self.get_pao_idx(global_lo_idx))
-
     def get_pao2vir_coeff(self, pao_idx=None):
         if not self._use_toeplitz:
             if self._pao2vir_coeff_dense is None:
@@ -575,9 +572,6 @@ class PeriodicPAO:
 
     def get_orbital_pao2vir_coeff(self, global_lo_idx):
         return self.get_pao2vir_coeff(self.get_pao_idx(global_lo_idx))
-
-    def get_pair_pao2vir_coeff(self, i_ref, j_global):
-        return self.get_pao2vir_coeff(self.pair_pao_domain(i_ref, j_global))
 
     def get_pao_ovlp(self, pao_idx_i, pao_idx_j=None):
         if pao_idx_j is None:
@@ -653,7 +647,6 @@ class PeriodicPAOBasisOSV:
         e, u = self._build(eris, osv_param, log)
 
         self.nosv = [x.shape[1] for x in u]
-        self.npao_domain = [x.shape[0] for x in u]
         self.u = RaggedTensor1D().init_from_data(u)
         self.e = RaggedTensor1D().init_from_data(e)
         self.S = None

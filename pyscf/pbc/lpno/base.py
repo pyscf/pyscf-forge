@@ -101,7 +101,6 @@ class LocalMP2Base(MP2):
         self._foo = None
         self._pao = None
         self._dist_density = None
-        self._pair_work_summary = None
         self.pair_data = None
         self.e_corr = None
         self.e_corr_ss = None

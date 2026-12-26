@@ -214,23 +214,6 @@ def make_pair_work_plan(mp, pair_mask, epair_dist, log,
     }
 
 
-def record_pair_work_summary(
-    mp, pair_mask, pair_mask_residual, pair_mask_strong, pair_mask_full,
-    fock_pair_blocks=0,
-):
-    summary = {
-        "pao_pair_screening_enabled": bool(
-            getattr(mp, "pbc_pao_pair_screening", False)),
-        "near_pairs": int(np.count_nonzero(pair_mask)),
-        "dist_pairs": int(pair_mask.size - np.count_nonzero(pair_mask)),
-        "residual_pairs": int(np.count_nonzero(pair_mask_residual)),
-        "strong_pairs": int(np.count_nonzero(pair_mask_strong)),
-        "overlap_pair_blocks": int(np.count_nonzero(pair_mask_full)),
-        "fock_pair_blocks": int(fock_pair_blocks),
-    }
-    mp._pair_work_summary = summary
-
-
 def make_kdosv_pair_domain(mp, eris, osv, timer, cput2, log, owns_eris=True):
     pair_mask, epair_dist = make_pair_screen(mp, osv)
     pair_work = make_pair_work_plan(mp, pair_mask, epair_dist, log)
@@ -263,9 +246,6 @@ def make_kdosv_pair_domain(mp, eris, osv, timer, cput2, log, owns_eris=True):
         cell_sub=mp._cell_sub)
     mp._update_pair_mask("Strong pair", pair_domain.pair_mask)
     mp._set_pair_tiers(pair_mask, pair_domain.pair_mask)
-    record_pair_work_summary(
-        mp, pair_mask, pair_work["pair_mask_residual"],
-        pair_domain.pair_mask, ovlp_mask)
 
     if owns_eris:
         mp._clear_eris(eris)
@@ -337,14 +317,6 @@ def make_kpno_pair_domain(mp, eris, osv, timer, cput2, log, owns_eris=True):
     pair_domain.pair_mask_strong = pair_mask_strong
 
     mp._update_pair_mask("Strong pair", pair_mask_strong)
-    record_pair_work_summary(
-        mp,
-        pair_mask,
-        pair_mask_residual,
-        pair_mask_strong,
-        ovlp_mask,
-        fock_pair_blocks=np.count_nonzero(pair_mask_full),
-    )
 
     pair_mask_weak = pair_mask & (~pair_mask_strong)
     mp._update_pair_mask("Weak pair", pair_mask_weak)
