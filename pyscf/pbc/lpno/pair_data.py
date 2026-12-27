@@ -234,7 +234,8 @@ class PairData(lib.StreamObject):
         for name in ('kmesh', 'cell_index', 'cell_sub', 'lo_coeff', 'foo', 'vir_coeff',
                      'vir_energy', 'mask_strong', 'mask_weak', 'mask_dist'):
             setattr(self, name, d[name])
-        self.params = {k: (v.decode() if isinstance(v, bytes) else v.item())
+        self.params = {k: (v.decode() if isinstance(v, bytes)
+                           else v.item() if isinstance(v, np.generic) else v)
                        for k, v in d['params'].items()}
         for k in d.get('params_none', ()):
             self.params[k] = None

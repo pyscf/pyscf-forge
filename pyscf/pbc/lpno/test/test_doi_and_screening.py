@@ -291,7 +291,8 @@ class PeriodicDOIE2ETest(unittest.TestCase):
                     norm_thr=pao_k.norm_thr, phase=pao_k._phase,
                 )
                 with self.subTest(metric=metric, thr=thr):
-                    for dom_k, dom_s in zip(d_k, d_s, strict=True):
+                    self.assertEqual(len(d_k), len(d_s))
+                    for dom_k, dom_s in zip(d_k, d_s):
                         np.testing.assert_array_equal(dom_k, dom_s)
 
     def test_generally_contracted_vs_segmented_basis_invariance(self):
@@ -403,7 +404,8 @@ class PeriodicDOIE2ETest(unittest.TestCase):
                     norm_thr=pao_k.norm_thr, phase=pao_k._phase,
                 )
                 with self.subTest(metric=metric, thr=thr):
-                    for a, b in zip(d_k, d_s, strict=True):
+                    self.assertEqual(len(d_k), len(d_s))
+                    for a, b in zip(d_k, d_s):
                         np.testing.assert_array_equal(a, b)
 
         nmo_sc = self.si_cell.nao_nr() * int(np.prod(self.si_kmesh))
@@ -565,7 +567,7 @@ class CalibratedScreeningE2ETest(unittest.TestCase):
                         self.assertTrue(np.all(pd.pair_mask_residual[pd.pair_mask_promoted]))
                     else:
                         self.assertFalse(np.any(pd.pair_mask_promoted))
-                    for i, j in zip(*np.where(mask_weak), strict=True):
+                    for i, j in zip(*np.where(mask_weak)):
                         self.assertNotIn(int(j), pd.e[int(i)])
                         self.assertNotIn(int(j), pd.w[int(i)])
                         self.assertNotIn(int(j), pd.K[int(i)])

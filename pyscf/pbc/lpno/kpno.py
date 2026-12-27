@@ -449,7 +449,7 @@ class KPNOMP2(KPointReferenceMixin, LocalMP2Base):
         timer['DF ERIs'] = np.asarray(cput1) - np.asarray(cput0)
 
         osv = self.make_osv(eris)
-        if getattr(eris, '_refcell_ovLR', None) is not None:
+        if owns_eris and getattr(eris, '_refcell_ovLR', None) is not None:
             eris._refcell_ovLR = None
             eris._refcell_ovLI = None
         cput2 = log.timer('OSV domain', *cput1)
@@ -513,7 +513,7 @@ class KPNOMP2(KPointReferenceMixin, LocalMP2Base):
         pair_mask_weak = pair_mask & (~pair_mask_strong)
 
         if not self.keep_pair_data:
-            for i, j in zip(*np.where(pair_mask_weak), strict=True):
+            for i, j in zip(*np.where(pair_mask_weak)):
                 i, j = int(i), int(j)
                 pair_domain.e[i].pop(j, None)
                 pair_domain.w[i].pop(j, None)

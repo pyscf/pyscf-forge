@@ -8,7 +8,7 @@ from pyscf.pbc.df.df import _load3c
 from pyscf.ao2mo import _ao2mo
 from pyscf import lib
 from pyscf.pbc.lib.kpts_helper import gamma_point, KPT_DIFF_TOL
-from pyscf.pbc.tools import k2gamma
+from pyscf.pbc.tools import k2gamma, super_cell
 from pyscf import lo
 from pyscf import __config__
 
@@ -42,7 +42,7 @@ def k2s_scf(kmf, fock_imag_tol=1e-6, kmesh=None):
 
     kmesh is the k-point mesh of kmf, e.g. [8,1,1]. If None, it is inferred from
     kmf.kpts. Pass it for long meshes, where the inference can return a smaller
-    mesh without raising.
+    mesh. Raises ValueError if the cells of kmesh and the k-points differ in number.
     '''
     from pyscf.pbc import scf
 
@@ -63,7 +63,8 @@ def k2s_scf(kmf, fock_imag_tol=1e-6, kmesh=None):
 
     if kmesh is None:
         kmesh = k2gamma.kpts_to_kmesh(cell, kpts-kpts[0])
-    scell, phase = k2gamma.get_phase(cell, kpts, kmesh)
+    phase = get_k2s_phase(cell, kpts, kmesh)
+    scell = super_cell(cell, kmesh)
 
     kmo_coeff = kmf.mo_coeff
     kmo_energy = kmf.mo_energy

@@ -243,7 +243,7 @@ class kdOSVMP2(KPointReferenceMixin, LocalMP2Base):
             self.pair_data.osv_coeff = [to_vir(j) for j in range(self.nlo)]
             self.pair_data.osv_energy = [np.array(osv.e[j]) for j in range(self.nlo)]
             self.osv_coeff = self.pair_data.osv_coeff
-        if getattr(eris, '_refcell_ovLR', None) is not None:
+        if owns_eris and getattr(eris, '_refcell_ovLR', None) is not None:
             eris._refcell_ovLR = None
             eris._refcell_ovLI = None
         cput2 = log.timer('OSV domain', *cput1)
@@ -524,12 +524,12 @@ class kdOSVMP2(KPointReferenceMixin, LocalMP2Base):
         R = plan['K'].copy()
         t1_trans = plan.get('term1_trans')
         for idx, (key, f, s_blk) in enumerate(zip(
-                term1_keys, plan['term1_fock'], plan['term1_S_list'], strict=True)):
+                term1_keys, plan['term1_fock'], plan['term1_S_list'])):
             tv = t2[key].T if (t1_trans is not None and t1_trans[idx]) else t2[key]
             R -= f * lib.dot(tv, s_blk)
         t2_trans = plan.get('term2_trans')
         for idx, (key, f, s_blk) in enumerate(zip(
-                term2_keys, plan['term2_fock'], plan['term2_S_list'], strict=True)):
+                term2_keys, plan['term2_fock'], plan['term2_S_list'])):
             tv = t2[key].T if (t2_trans is not None and t2_trans[idx]) else t2[key]
             R -= f * lib.dot(s_blk, tv)
         return R

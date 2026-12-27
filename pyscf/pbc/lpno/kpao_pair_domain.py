@@ -188,8 +188,8 @@ def _build_kdosv_eris_pao_direct(osv, eris, pao, near_list, with_K=True, with_J=
             if not mq_re_by_r:
                 continue
             re_list, im_list = extract_lists(m_list, mq_re_by_r, mq_im_by_r)
-            mq_re = dict(zip(m_list, re_list, strict=True))
-            mq_im = dict(zip(m_list, im_list, strict=True))
+            mq_re = dict(zip(m_list, re_list))
+            mq_im = dict(zip(m_list, im_list))
             for i, j in work_list:
                 if i == j:
                     ar, ai = mq_re[(i, i)], mq_im[(i, i)]
@@ -441,8 +441,8 @@ def _build_kpsv_eri_pao_direct(osv, eris, pao, pair_mask, thresh_psv_lindep, com
             if not mq_re_by_r:
                 continue
             re_list, im_list = extract_lists(m_list, mq_re_by_r, mq_im_by_r)
-            mq_re = dict(zip(m_list, re_list, strict=True))
-            mq_im = dict(zip(m_list, im_list, strict=True))
+            mq_re = dict(zip(m_list, re_list))
+            mq_im = dict(zip(m_list, im_list))
 
             for i in diag_uncompressed:
                 ar, ai = mq_re[(i, i)], mq_im[(i, i)]
@@ -635,7 +635,7 @@ def get_kpsv_eri_pao_projected(
             eris, j, [item[4] for item in j_batch])
 
         for (i, fac, epsv, wpsv, upsv, swap_partner), (jBLR, jBLI) in zip(
-                j_batch, j_blocks, strict=True):
+                j_batch, j_blocks):
             iALR, iALI = eris.get_projected_blk(i, upsv)
             Kpsv = np.empty((iALR.shape[0], jBLR.shape[0]))
             zdotCNtoR(iALR, iALI, jBLR.T, jBLI.T, cR=Kpsv)

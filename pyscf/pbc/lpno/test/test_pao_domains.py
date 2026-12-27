@@ -81,7 +81,8 @@ class PAODomainCrystalTest(unittest.TestCase):
                 else:
                     self.assertEqual(sizes, [self.natm_sc] * 4)
                 if prev_sizes is not None:
-                    for a, b in zip(prev_sizes, sizes, strict=True):
+                    self.assertEqual(len(prev_sizes), len(sizes))
+                    for a, b in zip(prev_sizes, sizes):
                         self.assertLessEqual(a, b)
             prev_sizes = sizes
 
@@ -134,7 +135,8 @@ class PAODomainCrystalTest(unittest.TestCase):
                     if thr == 0.0:
                         self.assertEqual(sizes, [self.natm_sc] * 4)
                     if prev_sizes is not None:
-                        for a, b in zip(prev_sizes, sizes, strict=True):
+                        self.assertEqual(len(prev_sizes), len(sizes))
+                        for a, b in zip(prev_sizes, sizes):
                             self.assertLessEqual(a, b)
                 prev_sizes = sizes
 

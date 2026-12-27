@@ -373,28 +373,28 @@ class _DFINCOREERIS_PBC(_OpenOnceK2SDF):
             ``'outcore'``: build supercell ``ovLR``/``ovLI`` on disk via an
                 HDF5 scratch file.
         """
-        log = logger.new_logger(self)
-        cput1 = (logger.process_clock(), logger.perf_counter())
-        if self._mode == 'outcore':
-            if self._nlo_per_cell is not None and self._kscf is not None:
-                return self._build_outcore(log, cput1)
-        elif self._mode == 'incore':
-            if self._nlo_per_cell is not None and self._kscf is not None:
-                mem_df = 2 * self.nocc * self.nvir * self.Naux_ibz * 8 / 1024**2
-                mem_avail = self.max_memory - lib.current_memory()[0]
-                if mem_df > mem_avail:
-                    log.info(
-                        'Insufficient memory for incore (%.0f MB > %.0f MB avail), '
-                        'switching to outcore',
-                        mem_df,
-                        mem_avail,
-                    )
-                    return self._build_outcore(log, cput1)
-                return self._build_incore(log, cput1)
-        else:
+        if self._mode not in ('incore', 'outcore'):
             raise ValueError(
                 f"unknown pbc_ao2mo_mode {self._mode!r}; choose 'incore' or 'outcore'"
             )
+        if self._nlo_per_cell is None or self._kscf is None:
+            raise ValueError('_DFINCOREERIS_PBC.build requires nlo_per_cell and kscf')
+
+        log = logger.new_logger(self)
+        cput1 = (logger.process_clock(), logger.perf_counter())
+        if self._mode == 'outcore':
+            return self._build_outcore(log, cput1)
+        mem_df = 2 * self.nocc * self.nvir * self.Naux_ibz * 8 / 1024**2
+        mem_avail = self.max_memory - lib.current_memory()[0]
+        if mem_df > mem_avail:
+            log.info(
+                'Insufficient memory for incore (%.0f MB > %.0f MB avail), '
+                'switching to outcore',
+                mem_df,
+                mem_avail,
+            )
+            return self._build_outcore(log, cput1)
+        return self._build_incore(log, cput1)
 
     def get_occ_blk(self, i0, i1):
         if (

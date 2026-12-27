@@ -423,7 +423,7 @@ def make_kpno_pair_domain(mp, eris, osv, timer, cput2, log, owns_eris=True):
     pair_mask_weak = pair_mask & (~pair_mask_strong)
 
     if not mp.keep_pair_data:
-        for i, j in zip(*np.where(pair_mask_weak), strict=True):
+        for i, j in zip(*np.where(pair_mask_weak)):
             i, j = int(i), int(j)
             pair_domain.e[i].pop(j, None)
             pair_domain.w[i].pop(j, None)
