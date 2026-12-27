@@ -295,13 +295,24 @@ def _kappa_weights(delta, kappa, with_amp):
     return kappa_g(delta, kappa), kappa_amp_factor(delta, kappa)
 
 
-def _kmp2_occ_block_size(no_i, no_j, nv_a, nv_b, is_diag, itemsize, mem_bytes):
+def _kmp2_occ_block_size(no_i, no_j, nv_a, nv_b, naux, is_diag, itemsize, mem_bytes):
+    """Largest number of occupied orbitals per tile that fits in 70% of ``mem_bytes``.
+
+    A tile of n x n occupied orbitals needs n**2 * per_pair bytes for the
+    (ia|jb) blocks and n * per_occ bytes for the 3-index slices contracted into
+    them, and n is the positive root of n**2 * per_pair + n * per_occ = budget.
+    ``naux`` is 0 when the integrals come from ``with_df.ao2mo``.
+    """
     if not math.isfinite(mem_bytes):
         return max(no_i, no_j)
+    if mem_bytes <= 0:
+        return 1
     budget = 0.7 * mem_bytes
     n_buf = 2 if is_diag else 3
     per_pair = max(n_buf * nv_a * nv_b * itemsize, 1)
-    blk = int(math.isqrt(int(budget // per_pair)))
+    nv_slices = nv_a + nv_b if is_diag else nv_a + nv_b + max(nv_a, nv_b)
+    per_occ = naux * nv_slices * itemsize
+    blk = int(2 * budget / (per_occ + math.sqrt(per_occ**2 + 4 * per_pair * budget)))
     return max(1, min(max(no_i, no_j), blk))
 
 
@@ -458,17 +469,19 @@ class KappaKMP2(lib.StreamObject):
                     if with_df_ints:
                         lov_ia = Lov[ki, ka][:, :no_i, va0:]
                         lov_jb = Lov[kj, kb][:, :no_j, vb0:]
-                        naux_ab = lov_ia.shape[0]
+                        naux = naux_ab = lov_ia.shape[0]
                         itemsize = lov_ia.dtype.itemsize
                         if not is_diag:
                             lov_ib = Lov[ki, kb][:, :no_i, vb0:]
                             lov_ja = Lov[kj, ka][:, :no_j, va0:]
                             naux_ba = lov_ib.shape[0]
+                            naux = max(naux_ab, naux_ba)
                     else:
+                        naux = 0
                         itemsize = dtype.itemsize
 
                     blk = _kmp2_occ_block_size(
-                        no_i, no_j, nv_a, nv_b, is_diag, itemsize, mem_bytes,
+                        no_i, no_j, nv_a, nv_b, naux, is_diag, itemsize, mem_bytes,
                     )
 
                     for i0, i1 in lib.prange(0, no_i, blk):
