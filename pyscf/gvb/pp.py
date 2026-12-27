@@ -1,0 +1,352 @@
+#!/usr/bin/env python
+# Copyright 2026 The PySCF Developers. All Rights Reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+'''Perfect-pairing GVB wavefunction and pair-CI solver.'''
+
+import numpy
+import scipy.optimize
+from pyscf import lib
+from pyscf.lib import logger
+
+
+def _f_delta_pi(theta, npair):
+    '''Natural-orbital occupation matrices for closed-shell GVB-PP pairs.
+
+    This helper is retained for the closed-shell formulas and tests.
+    '''
+    theta = numpy.asarray(theta, dtype=float)
+    c = numpy.cos(theta)
+    s = numpy.sin(theta)
+    f = numpy.empty(2 * npair)
+    f[0::2] = c * c
+    f[1::2] = s * s
+
+    delta = numpy.diag(f * f)
+    pi = numpy.diag(f)
+    for k in range(npair):
+        i = 2 * k
+        j = i + 1
+        delta[i, j] = delta[j, i] = f[i] * f[j]
+        pi[i, j] = pi[j, i] = -c[k] * s[k]
+    return f, delta, pi
+
+
+def _active_terms(theta, npair, nopen=0):
+    '''Build active-space occupation and pairing terms.
+
+    Active orbitals are ordered as adjacent pairs (g_0, u_0, g_1, u_1, ...)
+    followed by the nopen singly occupied alpha orbitals.
+
+    Returns:
+        n : spatial occupation, length ncas
+        a : alpha occupation, length ncas
+        b : beta occupation, length ncas
+        pi : pair coherence matrix, shape (ncas, ncas)
+        unit : unit index for each active orbital
+    '''
+    theta = numpy.asarray(theta, dtype=float)
+    c = numpy.cos(theta)
+    s = numpy.sin(theta)
+    ncas = 2 * npair + nopen
+    n = numpy.zeros(ncas)
+    a = numpy.zeros(ncas)
+    b = numpy.zeros(ncas)
+    pi = numpy.zeros((ncas, ncas))
+    unit = numpy.empty(ncas, dtype=int)
+
+    for k in range(npair):
+        i = 2 * k
+        j = i + 1
+        f_i = c[k] * c[k]
+        f_j = s[k] * s[k]
+        n[i] = 2.0 * f_i
+        n[j] = 2.0 * f_j
+        a[i] = b[i] = f_i
+        a[j] = b[j] = f_j
+        pi[i, i] = f_i
+        pi[j, j] = f_j
+        pi[i, j] = pi[j, i] = -c[k] * s[k]
+        unit[i] = unit[j] = k
+
+    for m in range(nopen):
+        i = 2 * npair + m
+        n[i] = 1.0
+        a[i] = 1.0
+        b[i] = 0.0
+        unit[i] = npair + m
+    return n, a, b, pi, unit
+
+
+def _energy_and_grad(theta, hdiag, J, K, npair, nopen=0):
+    n, a, b, pi, unit = _active_terms(theta, npair, nopen)
+    mask = (unit[:, None] != unit[None, :]).astype(float)
+
+    energy = numpy.dot(n, hdiag)
+    energy += numpy.sum(pi * K)
+    energy += 0.5 * numpy.sum(mask * numpy.outer(n, n) * J)
+    energy -= 0.5 * numpy.sum(
+        mask * (numpy.outer(a, a) + numpy.outer(b, b)) * K)
+
+    c = numpy.cos(theta)
+    s = numpy.sin(theta)
+    grad = numpy.empty(npair)
+    for k in range(npair):
+        i = 2 * k
+        j = i + 1
+        d_n_i = -4.0 * c[k] * s[k]
+        d_n_j = 4.0 * c[k] * s[k]
+        d_f_i = -2.0 * c[k] * s[k]
+        d_f_j = 2.0 * c[k] * s[k]
+
+        dn = numpy.zeros_like(n)
+        dn[i] = d_n_i
+        dn[j] = d_n_j
+
+        df = numpy.zeros_like(n)
+        df[i] = d_f_i
+        df[j] = d_f_j
+
+        dpi = numpy.zeros_like(pi)
+        dpi[i, i] = d_f_i
+        dpi[j, j] = d_f_j
+        # d(-c s)/dtheta = -(c^2 - s^2) = s^2 - c^2
+        dpi[i, j] = dpi[j, i] = s[k] * s[k] - c[k] * c[k]
+
+        grad[k] = numpy.dot(dn, hdiag)
+        grad[k] += numpy.sum(dpi * K)
+        grad[k] += numpy.sum(mask * numpy.outer(dn, n) * J)
+        grad[k] -= numpy.sum(mask * numpy.outer(df, a + b) * K)
+    return energy, grad
+
+
+class PairCISolver(lib.StreamObject):
+    '''GVB-PP pair-CI solver in a fixed active-orbital basis.
+
+    The wavefunction is a product of singlet geminals
+
+        |G_k> = c_k |g_k^2> - s_k |u_k^2>,  c_k^2 + s_k^2 = 1,
+
+    optionally multiplied by nopen high-spin singly occupied alpha orbitals.
+    The solver optimizes the pair angles with an analytic gradient.
+
+    Parameters
+    ----------
+    mol : gto.Mole or None
+        Molecule object used for stdout/verbose settings.
+    npair : int or None
+        Number of singlet pairs.  If omitted in :meth:`kernel`, it is
+        inferred from the active-space orbital dimension and ``nopen``.
+    nopen : int, default 0
+        Number of high-spin singly occupied alpha orbitals following the
+        pair orbitals in the active space.
+
+    Attributes
+    ----------
+    ci : ndarray
+        Pair-CI coefficients with shape ``(npair, 2)``, rows ``(c_k, s_k)``.
+    f : ndarray
+        Spatial occupation numbers of active orbitals, length
+        ``2 * npair + nopen``.
+    alpha_occ, beta_occ : ndarray
+        Spin-resolved active orbital occupations, each length
+        ``2 * npair + nopen``.
+    pi : ndarray
+        Pair coherence matrix in the active-space basis.
+    unit_id : ndarray
+        Integer unit label for each active orbital: pair index for pair
+        orbitals, followed by ``npair + m`` for open orbital ``m``.
+    e_active : float
+        Optimized active-space energy excluding the core energy.
+    converged : bool
+        Whether the pair-angle optimization succeeded.
+    conv_tol : float
+        Pair-CI energy and gradient convergence tolerance.
+    max_cycle : int
+        Maximum L-BFGS-B iterations for the pair angles.
+    '''
+
+    conv_tol = 1e-8
+    max_cycle = 100
+
+    _keys = {
+        'conv_tol', 'max_cycle', 'mol', 'npair', 'nopen', 'ci', 'f',
+        'alpha_occ', 'beta_occ', 'pi', 'unit_id', 'e_active', 'converged',
+    }
+
+    def __init__(self, mol=None, npair=None, nopen=0):
+        if mol is None:
+            self.verbose = logger.NOTE
+            self.max_memory = lib.param.MAX_MEMORY
+        else:
+            self.stdout = mol.stdout
+            self.verbose = mol.verbose
+            self.max_memory = mol.max_memory
+        self.mol = mol
+        self.npair = npair
+        self.nopen = int(nopen)
+        self.ci = None
+        self.f = None
+        self.alpha_occ = None
+        self.beta_occ = None
+        self.pi = None
+        self.unit_id = None
+        self.e_active = None
+        self.converged = False
+
+    def _initial_theta(self, ci0):
+        if self.npair == 0:
+            return numpy.empty(0)
+        if ci0 is not None:
+            ci = numpy.asarray(ci0, dtype=float)
+            if ci.shape != (self.npair, 2):
+                raise ValueError(
+                    'ci0 must have shape (npair, 2), got %s' % (ci.shape,))
+            norm = numpy.linalg.norm(ci, axis=1)
+            if numpy.any(abs(norm - 1.0) > 1e-8):
+                raise ValueError('Pair CI coefficients must be normalized')
+            theta = numpy.arctan2(ci[:, 1], ci[:, 0])
+            return numpy.clip(theta, 0.0, 0.5 * numpy.pi)
+        if self.ci is not None:
+            return self._initial_theta(self.ci)
+        return numpy.full(
+            self.npair, numpy.arctan2(numpy.sqrt(0.1), numpy.sqrt(0.9)))
+
+    def _set_theta(self, theta):
+        n, a, b, pi, unit = _active_terms(theta, self.npair, self.nopen)
+        self.f = n
+        self.alpha_occ = a
+        self.beta_occ = b
+        self.pi = pi
+        self.unit_id = unit
+
+    def kernel(self, h1eff, eri_cas, ci0=None, ecore=0.0,
+               verbose=None, **kwargs):
+        '''Optimize pair angles for fixed active-space orbitals.
+
+        Args:
+            h1eff : ndarray
+                Effective one-electron Hamiltonian in the active space.
+            eri_cas : ndarray
+                Active-space two-electron integrals in chemist notation.
+                The number of active orbitals is inferred from its shape.
+            ci0 : ndarray or None
+                Initial pair-CI coefficients with shape ``(npair, 2)``.
+            ecore : float
+                Core energy added to the returned total energy.
+            verbose : int or None
+                Logging level.
+
+        Returns:
+            (e_tot, ci) total energy including ``ecore`` and optimized pair
+            coefficients.
+        '''
+        log = logger.new_logger(self, verbose)
+        ncas = eri_cas.shape[0]
+        if eri_cas.shape != (ncas, ncas, ncas, ncas):
+            raise ValueError('eri_cas has unexpected shape %s' % (eri_cas.shape,))
+        if self.npair is None:
+            if ncas < self.nopen or (ncas - self.nopen) % 2 != 0:
+                raise ValueError('Invalid active space for GVB-PP')
+            self.npair = (ncas - self.nopen) // 2
+        if ncas != 2 * self.npair + self.nopen:
+            raise ValueError('eri_cas has %d orbitals, expected 2*npair+nopen=%d'
+                             % (ncas, 2 * self.npair + self.nopen))
+
+        hdiag = numpy.diag(h1eff).copy()
+        J = numpy.einsum('iijj->ij', eri_cas)
+        K = numpy.einsum('ijji->ij', eri_cas)
+
+        theta0 = self._initial_theta(ci0)
+        if self.npair == 0:
+            theta = theta0
+            energy, grad = _energy_and_grad(theta, hdiag, J, K, 0, self.nopen)
+            self.converged = True
+        else:
+            bounds = [(0.0, 0.5 * numpy.pi)] * self.npair
+            res = scipy.optimize.minimize(
+                _energy_and_grad, theta0,
+                args=(hdiag, J, K, self.npair, self.nopen),
+                jac=True, method='L-BFGS-B', bounds=bounds,
+                options={'gtol': self.conv_tol, 'ftol': self.conv_tol,
+                         'maxiter': self.max_cycle})
+            theta = numpy.clip(res.x, 0.0, 0.5 * numpy.pi)
+            energy = float(res.fun)
+            grad = res.jac
+            self.converged = bool(res.success)
+
+        self.e_active = float(energy)
+        self.ci = numpy.column_stack((numpy.cos(theta), numpy.sin(theta)))
+        self._set_theta(theta)
+        log.debug('GVB pair CI: E = %.15g  |g| = %.3g  converged = %s',
+                  energy, numpy.linalg.norm(grad), self.converged)
+        return float(energy) + ecore, self.ci
+
+    def make_rdm12(self, ci=None):
+        '''Build active-space 1- and 2-RDMs for the pair-CI wavefunction.
+
+        Args:
+            ci : ndarray or None
+                Pair-CI coefficients with shape ``(npair, 2)``.  Defaults to
+                ``self.ci``.  A 1D array of pair angles is also accepted.
+
+        Returns:
+            (rdm1, rdm2) active-space 1- and 2-RDMs in the MO basis.
+        '''
+        if ci is None:
+            ci = self.ci
+        if ci is None:
+            raise ValueError('Pair CI coefficients are not available')
+        ci = numpy.asarray(ci, dtype=float)
+        if ci.size == 0:
+            theta = numpy.empty(0)
+            npair = 0
+        elif ci.ndim == 1:
+            theta = ci
+            npair = len(theta)
+        else:
+            theta = numpy.arctan2(ci[:, 1], ci[:, 0])
+            npair = len(theta)
+
+        nopen = self.nopen
+        ncas = 2 * npair + nopen
+        n, a, b, pi, unit = _active_terms(theta, npair, nopen)
+        rdm1 = numpy.diag(n)
+        rdm2 = numpy.zeros((ncas, ncas, ncas, ncas))
+
+        # Same-pair contributions (geminal diagonal and coherence).
+        for k in range(npair):
+            i = 2 * k
+            j = i + 1
+            rdm2[i, i, i, i] += n[i]
+            rdm2[j, j, j, j] += n[j]
+            val = 2.0 * pi[i, j]
+            rdm2[i, j, i, j] += val
+            rdm2[j, i, j, i] += val
+
+        # Cross-unit contributions.
+        mask = unit[:, None] != unit[None, :]
+        ii, jj = numpy.where(mask)
+        rdm2[ii, ii, jj, jj] += n[ii] * n[jj]
+        rdm2[ii, jj, jj, ii] -= (a[ii] * a[jj] + b[ii] * b[jj])
+        return rdm1, rdm2
+
+    def make_rdm1(self, ci=None):
+        '''Return the active-space 1-RDM in the MO basis.'''
+        return self.make_rdm12(ci)[0]
+
+    def spin_square(self, ci=None):
+        '''Return ``(S^2, S)`` for the high-spin open-shell GVB state.'''
+        s = 0.5 * self.nopen
+        return s * (s + 1.0), s
