@@ -55,6 +55,10 @@ class LiFLinearDependency(unittest.TestCase):
     def tearDownClass(cls):
         del cls.cell, cls.kmf, cls.nmo_k
 
+    def test_k2s_scf_kmesh_size(self):
+        with self.assertRaisesRegex(ValueError, 'k-points'):
+            k2s_scf(self.kmf, kmesh=[1,1,1])
+
     def test_k2s_scf_lindep(self):
         kmf = self.kmf
         nao = self.cell.nao * len(kmf.kpts)
