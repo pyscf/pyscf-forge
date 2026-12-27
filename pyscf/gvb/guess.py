@@ -51,6 +51,28 @@ def _reference_orbitals(mf):
     return mo, dbl, sing, virt
 
 
+def _localize_stability_loop(loc, backend='newton', max_cycle=10,
+                             verbose=0):
+    '''Check localizer stability and re-localize if needed.'''
+    log = logger.new_logger(loc, verbose)
+    if backend == 'jacobi' and hasattr(loc, 'stability_jacobi'):
+        stability = loc.stability_jacobi
+    else:
+        stability = loc.stability
+    mo_coeff = loc.mo_coeff
+    stable = False
+    for icyc in range(max_cycle):
+        mo_coeff, stable = stability(verbose=log.verbose, return_status=True)
+        if stable:
+            break
+        log.info('Try to optimize orbitals until stable, attempt %d', icyc + 1)
+        mo_coeff = loc.kernel(mo_coeff)
+    if not stable:
+        log.warn('Stability optimization failed after %d attempts', max_cycle)
+    loc.mo_coeff = mo_coeff
+    return mo_coeff
+
+
 def _localize_space(mol, mo, method='pm', verbose=0, check_loc_stability=True):
     '''Localize a set of orthonormal orbitals.'''
     if verbose is None:
@@ -71,8 +93,8 @@ def _localize_space(mol, mo, method='pm', verbose=0, check_loc_stability=True):
     lo = loc.kernel(mo)
     if check_loc_stability:
         try:
-            lo, _ = loc.stability_loop(
-                return_status=True, backend=backend)
+            lo = _localize_stability_loop(
+                loc, backend=backend, verbose=verbose)
         except Exception as exc:
             logger.new_logger(mol, verbose).warn(
                 'Localization stability check failed: %s', exc)
