@@ -52,103 +52,104 @@ class GVB(lib.StreamObject):
       orbitals,
     - remaining columns: inactive virtual orbitals.
 
-    Parameters
-    ----------
-    mf : RHF, ROHF, or UHF object
-        A converged SCF reference object.  The reference type selects the
-        initial guess: RHF/ROHF uses the RHF-based guess, and UHF uses the
-        UNO guess.
-    npair : int, optional
-        Number of GVB pairs.  If omitted, it is inferred from the electron
-        count together with ``ncore`` and ``nopen``.
-    ncore : int, optional
-        Number of inactive doubly occupied orbitals.  If omitted, it is
-        inferred from the electron count and ``npair``.
-    nopen : int, optional
-        Number of high-spin singly occupied alpha orbitals.  Defaults to
-        ``mol.spin`` and must equal ``mol.spin``.
-    mo_coeff : ndarray, optional
-        Explicit orbital coefficients in the GVB internal ordering.  When
-        supplied, the initial guess machinery is skipped.
-    ci : ndarray, optional
-        Initial pair-CI coefficients with shape ``(npair, 2)``; each row is
-        ``(c_k, s_k)`` and is normalized internally.  When omitted, the
-        pair-CI solver starts from a weak-correlation guess.
-    init_guess : str or None, default 'auto'
-        Initial orbital guess mode.  ``'auto'`` (alias ``'loc'``) uses the
-        RHF-based localized transition-dipole guess for RHF/ROHF references
-        and the UNO guess for UHF references.  ``'canonical'`` (also ``None``
-        or ``'none'``) uses canonical RHF/ROHF orbitals with reverse-ordered
-        active virtuals.  If the selected guess fails, the canonical guess
-        is used with a warning when possible.
-    localize : str or None, default 'pm'
-        Localization method for active occupied and active virtual spaces in
-        the RHF-based and UNO guesses.  Supported values are ``'pm'``
-        (Pipek-Mezey), ``'boys'`` (Boys), and ``None`` (no localization).
-    minimal_basis : str, default 'sto-6g'
-        Minimal basis used to project active virtual orbitals in the
-        RHF-based guess.
-    pair_method : str, default 'tdm'
-        Pairing method for localized orbitals.  Currently only ``'tdm'``
-        (transition-dipole assignment) is supported.
+    Args:
+        mf : RHF, ROHF, or UHF object
+            A converged SCF reference object.  The reference type selects
+            the initial guess: RHF/ROHF uses the RHF-based guess, and UHF
+            uses the UNO guess.
+        npair : int, optional
+            Number of GVB pairs.  If omitted, it is inferred from the electron
+            count together with ``ncore`` and ``nopen``.
+        ncore : int, optional
+            Number of inactive doubly occupied orbitals.  If omitted, it is
+            inferred from the electron count and ``npair``.
+        nopen : int, optional
+            Number of high-spin singly occupied alpha orbitals.  Defaults to
+            ``mol.spin`` and must equal ``mol.spin``.
+        mo_coeff : ndarray, optional
+            Explicit orbital coefficients in the GVB internal ordering.  When
+            supplied, the initial guess machinery is skipped.
+        ci : ndarray, optional
+            Initial pair-CI coefficients with shape ``(npair, 2)``; each row is
+            ``(c_k, s_k)`` and is normalized internally.  When omitted, the
+            pair-CI solver starts from a weak-correlation guess.
+        init_guess : str or None, default 'auto'
+            Initial orbital guess mode.  ``'auto'`` (alias ``'loc'``) uses the
+            RHF-based localized transition-dipole guess for RHF/ROHF
+            references and the UNO guess for UHF references.  ``'canonical'``
+            (also ``None`` or ``'none'``) uses canonical RHF/ROHF orbitals
+            with reverse-ordered active virtuals.  If the selected guess
+            fails, the canonical guess is used with a warning when possible.
+        localize : str or None, default 'pm'
+            Localization method for active occupied and active virtual spaces
+            in the RHF-based and UNO guesses.  Supported values are ``'pm'``
+            (Pipek-Mezey), ``'boys'`` (Boys), and ``None`` (no localization).
+        minimal_basis : str, default 'sto-6g'
+            Minimal basis used to project active virtual orbitals in the
+            RHF-based guess.
+        pair_method : str, default 'tdm'
+            Pairing method for localized orbitals.  Currently only ``'tdm'``
+            (transition-dipole assignment) is supported.
 
-    Attributes
-    ----------
-    ncore : int
-        Number of inactive doubly occupied orbitals.
-    npair : int
-        Number of GVB pairs.
-    nopen : int
-        Number of high-spin singly occupied orbitals.
-    ncas : int
-        Number of active orbitals, ``2 * npair + nopen``.
-    nelecas : tuple of (int, int)
-        Derived active alpha and beta electron counts,
-        ``(npair + nopen, npair)``.  Kept as an attribute for compatibility
-        with PySCF's MCSCF second-order optimizer routines.
-    mo_coeff : ndarray
-        Final orbital coefficients in the GVB ordering described above.
-    mo_occ : ndarray
-        Spatial natural-orbital occupations in the final MO basis.  Values
-        are 2 for inactive core orbitals, ``2*c_k**2`` and ``2*s_k**2`` for
-        the two orbitals of pair ``k``, 1 for open-shell orbitals, and 0
-        for inactive virtuals.
-    mo_energy : ndarray
-        Diagonal Fock energies in the final MO basis.
-    ci : ndarray
-        Pair-CI coefficients with shape ``(npair, 2)``, rows ``(c_k, s_k)``.
-    e_tot : float
-        Total GVB energy after :meth:`kernel`.
-    e_gvb : float
-        Active-space GVB energy excluding the core energy.
-    e_cas : float
-        Alias of ``e_gvb`` kept for compatibility with CASSCF-style output.
-    converged : bool
-        Whether the macro-iteration loop converged.
-    fcisolver : PairCISolver
-        Pair-CI solver object; its ``f``, ``alpha_occ``, ``beta_occ``,
-        ``pi``, and ``unit_id`` attributes describe the final active-space
-        occupation and pairing terms.
-    with_df : DF object or None
-        Density-fitting object used for J/K and active-space integrals.
-    guess_info : dict or None
-        Diagnostics for the selected initial guess.  Contains ``scheme``
-        (``'rhf'``, ``'uno'``, ``'canonical'``, or ``'user'``), ``pairs``,
-        ``tdm``, and scheme-specific diagnostics such as ``singular_values``
-        for the RHF guess or ``uno_occ`` for the UNO guess.  For a canonical
-        or failed guess, ``scheme`` is ``'canonical'`` and an optional
-        ``error`` key records the failure reason.
-    conv_tol, conv_tol_grad : float
-        Energy and orbital-gradient convergence thresholds.
-    max_cycle, max_cycle_ci : int
-        Maximum macro-iterations and pair-CI optimization cycles.
-    ci_conv_tol : float
-        Pair-CI optimization tolerance.
-    max_stepsize : float
-        Maximum orbital-rotation step size in the second-order optimizer.
-    ah_*, kf_*, scale_restoration, small_rot_tol : float or int
-        Second-order CIAH optimizer controls forwarded from PySCF's MCSCF
-        machinery.
+    Attributes:
+        ncore : int
+            Number of inactive doubly occupied orbitals.
+        npair : int
+            Number of GVB pairs.
+        nopen : int
+            Number of high-spin singly occupied orbitals.
+        ncas : int
+            Number of active orbitals, ``2 * npair + nopen``.
+        nelecas : tuple of (int, int)
+            Derived active alpha and beta electron counts,
+            ``(npair + nopen, npair)``.  Kept as an attribute for
+            compatibility with PySCF's MCSCF second-order optimizer routines.
+        mo_coeff : ndarray
+            Final orbital coefficients in the GVB ordering described above.
+        mo_occ : ndarray
+            Spatial natural-orbital occupations in the final MO basis.  Values
+            are 2 for inactive core orbitals, ``2*c_k**2`` and ``2*s_k**2``
+            for the two orbitals of pair ``k``, 1 for open-shell orbitals,
+            and 0 for inactive virtuals.
+        mo_energy : ndarray
+            Diagonal Fock energies in the final MO basis.
+        ci : ndarray
+            Pair-CI coefficients with shape ``(npair, 2)``, rows
+            ``(c_k, s_k)``.
+        e_tot : float
+            Total GVB energy after :meth:`kernel`.
+        e_gvb : float
+            Active-space GVB energy excluding the core energy.
+        e_cas : float
+            Alias of ``e_gvb`` kept for compatibility with CASSCF-style
+            output.
+        converged : bool
+            Whether the macro-iteration loop converged.
+        fcisolver : PairCISolver
+            Pair-CI solver object; its ``f``, ``alpha_occ``, ``beta_occ``,
+            ``pi``, and ``unit_id`` attributes describe the final active-space
+            occupation and pairing terms.
+        with_df : DF object or None
+            Density-fitting object used for J/K and active-space integrals.
+        guess_info : dict or None
+            Diagnostics for the selected initial guess.  Contains ``scheme``
+            (``'rhf'``, ``'uno'``, ``'canonical'``, or ``'user'``),
+            ``pairs``, ``tdm``, and scheme-specific diagnostics such as
+            ``singular_values`` for the RHF guess or ``uno_occ`` for the UNO
+            guess.  For a canonical or failed guess, ``scheme`` is
+            ``'canonical'`` and an optional ``error`` key records the failure
+            reason.
+        conv_tol, conv_tol_grad : float
+            Energy and orbital-gradient convergence thresholds.
+        max_cycle, max_cycle_ci : int
+            Maximum macro-iterations and pair-CI optimization cycles.
+        ci_conv_tol : float
+            Pair-CI optimization tolerance.
+        max_stepsize : float
+            Maximum orbital-rotation step size in the second-order optimizer.
+        ah_*, kf_*, scale_restoration, small_rot_tol : float or int
+            Second-order CIAH optimizer controls forwarded from PySCF's MCSCF
+            machinery.
     '''
 
     conv_tol = 1e-8

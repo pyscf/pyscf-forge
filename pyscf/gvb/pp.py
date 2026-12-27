@@ -141,40 +141,39 @@ class PairCISolver(lib.StreamObject):
     optionally multiplied by nopen high-spin singly occupied alpha orbitals.
     The solver optimizes the pair angles with an analytic gradient.
 
-    Parameters
-    ----------
-    mol : gto.Mole or None
-        Molecule object used for stdout/verbose settings.
-    npair : int or None
-        Number of singlet pairs.  If omitted in :meth:`kernel`, it is
-        inferred from the active-space orbital dimension and ``nopen``.
-    nopen : int, default 0
-        Number of high-spin singly occupied alpha orbitals following the
-        pair orbitals in the active space.
+    Args:
+        mol : gto.Mole or None
+            Molecule object used for stdout/verbose settings.
+        npair : int or None
+            Number of singlet pairs.  If omitted in :meth:`kernel`, it is
+            inferred from the active-space orbital dimension and ``nopen``.
+        nopen : int, default 0
+            Number of high-spin singly occupied alpha orbitals following the
+            pair orbitals in the active space.
 
-    Attributes
-    ----------
-    ci : ndarray
-        Pair-CI coefficients with shape ``(npair, 2)``, rows ``(c_k, s_k)``.
-    f : ndarray
-        Spatial occupation numbers of active orbitals, length
-        ``2 * npair + nopen``.
-    alpha_occ, beta_occ : ndarray
-        Spin-resolved active orbital occupations, each length
-        ``2 * npair + nopen``.
-    pi : ndarray
-        Pair coherence matrix in the active-space basis.
-    unit_id : ndarray
-        Integer unit label for each active orbital: pair index for pair
-        orbitals, followed by ``npair + m`` for open orbital ``m``.
-    e_active : float
-        Optimized active-space energy excluding the core energy.
-    converged : bool
-        Whether the pair-angle optimization succeeded.
-    conv_tol : float
-        Pair-CI energy and gradient convergence tolerance.
-    max_cycle : int
-        Maximum L-BFGS-B iterations for the pair angles.
+    Attributes:
+        ci : ndarray
+            Pair-CI coefficients with shape ``(npair, 2)``, rows
+            ``(c_k, s_k)``.
+        f : ndarray
+            Spatial occupation numbers of active orbitals, length
+            ``2 * npair + nopen``.
+        alpha_occ, beta_occ : ndarray
+            Spin-resolved active orbital occupations, each length
+            ``2 * npair + nopen``.
+        pi : ndarray
+            Pair coherence matrix in the active-space basis.
+        unit_id : ndarray
+            Integer unit label for each active orbital: pair index for pair
+            orbitals, followed by ``npair + m`` for open orbital ``m``.
+        e_active : float
+            Optimized active-space energy excluding the core energy.
+        converged : bool
+            Whether the pair-angle optimization succeeded.
+        conv_tol : float
+            Pair-CI energy and gradient convergence tolerance.
+        max_cycle : int
+            Maximum L-BFGS-B iterations for the pair angles.
     '''
 
     conv_tol = 1e-8
