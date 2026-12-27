@@ -19,11 +19,12 @@
 #         Timothy C. Berkelbach
 #
 
-"""incore and outcore pbc_ao2mo_mode paths give identical e_corr."""
+"""auto, incore, outcore, and direct pbc_ao2mo_mode paths give identical e_corr."""
 import unittest
 import numpy as np
 from pyscf.pbc import gto, scf
-from pyscf.pbc.lpno import kdOSVMP2
+from pyscf.pbc.lpno import KPNOMP2, kdOSVMP2
+from pyscf.pbc.lpno.ao2mo import _DFDIRECTERIS_PAO_PBC, _DFINCOREERIS_PBC
 from pyscf.pbc.lpno.kpts2supcell import make_translation_symmetric_lo
 
 
@@ -55,6 +56,56 @@ class AO2MOModes(unittest.TestCase):
     def test_incore_vs_outcore(self):
         e_outcore = _run(self.kmf, self.lo_coeff, self.kmesh, 'outcore')
         self.assertAlmostEqual(e_outcore, self.e_incore, delta=1e-8)
+
+    def test_pao_modes_and_canonical_parity(self):
+        for cls in (KPNOMP2, kdOSVMP2):
+            m_ref = cls(self.kmf, self.lo_coeff, kmesh=self.kmesh)
+            m_ref.pbc_osv_mode = 'canonical'
+            m_ref.pbc_ao2mo_mode = 'incore'
+            m_ref.thresh_osv = 1e-6
+            m_ref.thresh_distpair = 0
+            e_ref = m_ref.kernel()[0]
+
+            energies = {}
+            for mode in ('auto', 'incore', 'direct', 'outcore'):
+                m = cls(self.kmf, self.lo_coeff, kmesh=self.kmesh)
+                m.pbc_osv_mode = 'pao'
+                m.pbc_ao2mo_mode = mode
+                m.thresh_osv = 1e-6
+                m.thresh_distpair = 0
+                eris = m.ao2mo()
+                if mode in ('auto', 'incore', 'direct'):
+                    self.assertIsInstance(eris, _DFDIRECTERIS_PAO_PBC)
+                else:
+                    self.assertIsInstance(eris, _DFINCOREERIS_PBC)
+                try:
+                    energies[mode] = m.kernel(eris=eris)[0]
+                    if mode == 'incore':
+                        self.assertIsNotNone(eris._pao_k_cache)
+                    elif mode == 'direct':
+                        self.assertIsNone(eris._pao_k_cache)
+                finally:
+                    eris.close()
+
+            with self.subTest(cls=cls.__name__):
+                for mode in ('auto', 'incore', 'direct', 'outcore'):
+                    self.assertAlmostEqual(energies[mode], energies['direct'], delta=1e-10)
+                    self.assertAlmostEqual(energies[mode], e_ref, delta=1e-7)
+
+    def test_direct_mode_rejects_canonical_and_frozen_virtuals(self):
+        for mode in ('canonical', 'refcell'):
+            m_ref = KPNOMP2(self.kmf, self.lo_coeff, kmesh=self.kmesh)
+            m_ref.pbc_osv_mode = mode
+            m_ref.pbc_ao2mo_mode = 'direct'
+            with self.subTest(pbc_osv_mode=mode), self.assertRaises(NotImplementedError):
+                m_ref.ao2mo()
+
+        nmo_sc = self.kmf.cell.nao_nr() * len(self.kpts)
+        m_fv = KPNOMP2(self.kmf, self.lo_coeff, frozen=[nmo_sc - 1], kmesh=self.kmesh)
+        m_fv.pbc_osv_mode = 'pao'
+        m_fv.pbc_ao2mo_mode = 'direct'
+        with self.assertRaises(NotImplementedError):
+            m_fv.ao2mo()
 
 
 if __name__ == '__main__':

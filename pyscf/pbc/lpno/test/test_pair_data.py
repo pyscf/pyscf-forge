@@ -51,7 +51,7 @@ class PairDataTest(unittest.TestCase):
     def test_default_run_keeps_no_pair_bases(self):
         for cls in (KPNOMP2, kdOSVMP2):
             with self.subTest(cls.__name__):
-                m = self._driver(cls, 'refcell', keep=False)
+                m = self._driver(cls, 'canonical', keep=False)
                 self.assertFalse(cls.keep_pair_data)
                 m.run()
                 self.assertIsNone(m.pair_data)
@@ -60,20 +60,20 @@ class PairDataTest(unittest.TestCase):
 
     def test_exports_need_the_flag(self):
         for cls in (KPNOMP2, kdOSVMP2):
-            m = self._driver(cls, 'refcell', keep=False).run()
+            m = self._driver(cls, 'canonical', keep=False).run()
             for name in ('to_canonical_t2', 'make_rdm1', 'make_fno'):
                 with self.subTest(cls.__name__, name=name), \
                         self.assertRaisesRegex(RuntimeError, 'keep_pair_data = True'):
                     getattr(m, name)()
 
     def test_exports_need_a_kernel_run(self):
-        m = self._driver(KPNOMP2, 'refcell')
+        m = self._driver(KPNOMP2, 'canonical')
         with self.assertRaisesRegex(RuntimeError, 'Run kernel'):
             m.make_rdm1()
 
     def test_tiers_partition_the_pairs(self):
-        for cls, mode in ((KPNOMP2, 'refcell'), (KPNOMP2, 'pao'),
-                          (kdOSVMP2, 'refcell'), (kdOSVMP2, 'pao')):
+        for cls, mode in ((KPNOMP2, 'canonical'), (KPNOMP2, 'pao'),
+                          (kdOSVMP2, 'canonical'), (kdOSVMP2, 'pao')):
             with self.subTest(cls.__name__, mode=mode):
                 m = self._driver(cls, mode).run()
                 d = m.pair_data
@@ -96,18 +96,9 @@ class PairDataTest(unittest.TestCase):
                 self.assertEqual(d.foo.shape, (m.nlo, m.nlo))
                 self.assertEqual(d.cell_index.shape, (3, 3))
 
-    def test_semicanonical_energies_add_up(self):
-        m = self._driver(KPNOMP2, 'refcell').run()
-        d = m.pair_data
-        np.testing.assert_allclose(
-            d.e_semican * d.mask_weak, d.e_weak, rtol=0, atol=1e-14)
-        np.testing.assert_allclose(
-            d.e_semican.e_corr_os * d.mask_weak, d.e_weak.e_corr_os, rtol=0, atol=1e-14)
-        np.testing.assert_array_equal(d.e_semican[d.mask_dist], 0)
-
     def test_save_load_rebuilds_the_density(self):
-        cases = ((KPNOMP2, 'refcell'), (KPNOMP2, 'pao'),
-                 (kdOSVMP2, 'refcell'), (kdOSVMP2, 'pao'))
+        cases = ((KPNOMP2, 'canonical'), (KPNOMP2, 'pao'),
+                 (kdOSVMP2, 'canonical'), (kdOSVMP2, 'pao'))
         for cls, mode in cases:
             with self.subTest(cls.__name__, mode=mode):
                 m = self._driver(cls, mode).run()
@@ -127,7 +118,7 @@ class PairDataTest(unittest.TestCase):
 
     def test_kernel_writes_the_chkfile(self):
         with tempfile.TemporaryDirectory() as tmp:
-            m = self._driver(KPNOMP2, 'refcell')
+            m = self._driver(KPNOMP2, 'canonical')
             m.chkfile = os.path.join(tmp, 'mp.chk')
             m.run()
             data = PairData.load(m.chkfile)

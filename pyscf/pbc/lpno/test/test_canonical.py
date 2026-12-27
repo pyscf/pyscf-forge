@@ -142,7 +142,7 @@ class CanonicalExport(unittest.TestCase):
 
     def _stress_drivers(self):
         '''KPNOMP2 drivers with a loose weak-pair threshold, so weak pairs exist.'''
-        for mode in ('refcell', 'pao'):
+        for mode in ('canonical', 'pao'):
             m = KPNOMP2(self.kmf, self.lo, kmesh=self.kmesh)
             m.thresh_weakpair = 1e-4
             m.pbc_osv_mode = mode
@@ -246,7 +246,7 @@ class CanonicalExportLiH(unittest.TestCase):
         return m, pbcmp.KMP2(m._kscf, frozen=1).run()
 
     def test_exported_energy_is_strong_plus_weak(self):
-        for mode in ('refcell', 'pao'):
+        for mode in ('canonical', 'pao'):
             with self.subTest(mode):
                 m, kmp = self._local(thresh_weakpair=1e-3, thresh_distpair=1e-4,
                                      pbc_osv_mode=mode)

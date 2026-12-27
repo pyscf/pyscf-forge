@@ -19,20 +19,20 @@
 #         Timothy C. Berkelbach
 #
 
-"""PeriodicPairIndex algebra and reference-cell pair-energy bookkeeping.
+"""PeriodicPairIndex algebra and multi-orbital crystal pair-energy parity.
 
 Periodic pair storage uses the reference cell only (``i`` in the reference
-cell, ``j`` over the full supercell).  Conjugate / inverse cells and the two
-ordered orientations of an off-diagonal pair are physically distinct and must
-*not* be averaged by ``kdOSVMP2._energy_corr_pair``, ``KPNOMP2._sum_e_corr``
-or the ``PeriodicPairIndex`` cell algebra.
+cell, ``j`` over the full supercell).  Self-inverse 2D cells, conjugate cells
+``R`` and ``-R``, and the two ordered orientations of an off-diagonal pair are
+physically distinct and must match canonical ``KMP2`` in the full-domain limit.
 """
 import unittest
 import numpy as np
 
-from pyscf.pbc.lpno.kdosv import kdOSVMP2
-from pyscf.pbc.lpno.kpno import KPNOMP2
+from pyscf.pbc import gto, scf, mp as pbcmp
+from pyscf.pbc.lpno import KPNOMP2, kdOSVMP2
 from pyscf.pbc.lpno.kpair_domain import PeriodicPairIndex
+from pyscf.pbc.lpno.kpts2supcell import make_translation_symmetric_lo
 
 
 def _cell_sub_from_kmesh(kmesh):
@@ -53,100 +53,39 @@ def _cell_sub_from_kmesh(kmesh):
     return cell_sub
 
 
-class _TupleIndexedPairData:
-    def __init__(self, values):
-        self._values = values
-
-    def __getitem__(self, key):
-        return self._values[key]
-
-
-class _FakeKdosvPairDomain:
-    def __init__(self, raw_ed_by_pair):
-        self.K = _TupleIndexedPairData({
-            pair: np.array([[ed]], dtype=float)
-            for pair, ed in raw_ed_by_pair.items()
-        })
-        self.J = _TupleIndexedPairData({
-            pair: np.array([[0.0]], dtype=float)
-            for pair in raw_ed_by_pair
-        })
-        self._pairs = list(raw_ed_by_pair)
-
-    def loop_pair(self):
-        return iter(self._pairs)
+def _build_asymmetric_lih_cell():
+    return gto.Cell(
+        atom='Li 0 0 0; H 0.7 0.9 1.4',
+        a=np.diag([3.4, 3.8, 4.2]),
+        basis='gth-dzv',
+        pseudo={'Li': 'gth-pade-q3', 'H': 'gth-pade'},
+        verbose=0,
+    ).build()
 
 
 class PeriodicPairIndexTest(unittest.TestCase):
-    def test_kdosv_pair_energy_keeps_distinct_self_inverse_2d_cells(self):
-        """Every cell of a 2x2x1 mesh is its own inverse."""
-        mp = kdOSVMP2.__new__(kdOSVMP2)
-        mp.nlo_per_cell = 1
-        mp.kpts = [None] * 4
-        mp._cell_sub = _cell_sub_from_kmesh([2, 2, 1])
-        mp._pair_index = PeriodicPairIndex(mp.nlo_per_cell, len(mp.kpts),
-                                           mp._cell_sub)
-        mp._e_pair = {}
-        mp._e_pair_ss = {}
-        mp._e_pair_os = {}
+    @classmethod
+    def setUpClass(cls):
+        cls.cell = _build_asymmetric_lih_cell()
 
-        pair_domain = _FakeKdosvPairDomain({
-            (0, 0): 1.0,
-            (0, 1): 10.0,
-            (0, 2): 20.0,
-            (0, 3): 30.0,
-        })
-        t2 = {pair: np.array([[1.0]]) for pair in pair_domain.loop_pair()}
+    def _run_full_domain(self, kmesh):
+        kpts = self.cell.make_kpts(kmesh)
+        kmf = scf.KRHF(self.cell, kpts).density_fit().run()
+        e_kmp2 = pbcmp.KMP2(kmf).run().e_corr
+        lo_coeff = make_translation_symmetric_lo(self.cell, kmf, kpts, kmesh)
 
-        mp._energy_corr_pair(pair_domain, t2)
+        kdosv = kdOSVMP2(kmf, lo_coeff, kmesh=kmesh)
+        kdosv.thresh_osv = 1e-9
+        kdosv.thresh_distpair = 0
+        kdosv.kernel()
 
-        self.assertEqual(mp._e_pair_os["Strong pair"][0, 1], 20.0)
-        self.assertEqual(mp._e_pair_os["Strong pair"][0, 2], 40.0)
-        self.assertEqual(mp._e_pair_os["Strong pair"][0, 3], 60.0)
+        kpno = KPNOMP2(kmf, lo_coeff, kmesh=kmesh)
+        kpno.thresh_osv = 1e-9
+        kpno.thresh_pno = 1e-9
+        kpno.thresh_distpair = 0
+        kpno.kernel()
 
-    def test_kdosv_pair_energy_does_not_average_conjugate_cells(self):
-        """Cells 1 and 2 of a 3x1x1 mesh are the translations R and -R."""
-        mp = kdOSVMP2.__new__(kdOSVMP2)
-        mp.nlo_per_cell = 1
-        mp.kpts = [None] * 3
-        mp._cell_sub = _cell_sub_from_kmesh([3, 1, 1])
-        mp._pair_index = PeriodicPairIndex(mp.nlo_per_cell, len(mp.kpts),
-                                           mp._cell_sub)
-        mp._e_pair = {}
-        mp._e_pair_ss = {}
-        mp._e_pair_os = {}
-
-        pair_domain = _FakeKdosvPairDomain({
-            (0, 1): 10.0,
-            (0, 2): 30.0,
-        })
-        t2 = {pair: np.array([[1.0]]) for pair in pair_domain.loop_pair()}
-
-        mp._energy_corr_pair(pair_domain, t2)
-
-        self.assertEqual(mp._e_pair_os["Strong pair"][0, 1], 20.0)
-        self.assertEqual(mp._e_pair_os["Strong pair"][0, 2], 60.0)
-
-    def test_kdosv_pair_energy_does_not_average_ordered_orientations(self):
-        mp = kdOSVMP2.__new__(kdOSVMP2)
-        mp.nlo_per_cell = 2
-        mp.kpts = [None]
-        mp._cell_sub = _cell_sub_from_kmesh([1, 1, 1])
-        mp._pair_index = PeriodicPairIndex(mp.nlo_per_cell, 2, mp._cell_sub)
-        mp._e_pair = {}
-        mp._e_pair_ss = {}
-        mp._e_pair_os = {}
-
-        pair_domain = _FakeKdosvPairDomain({
-            (0, 1): 10.0,
-            (1, 0): 30.0,
-        })
-        t2 = {pair: np.array([[1.0]]) for pair in pair_domain.loop_pair()}
-
-        mp._energy_corr_pair(pair_domain, t2)
-
-        self.assertEqual(mp._e_pair_os["Strong pair"][0, 1], 20.0)
-        self.assertEqual(mp._e_pair_os["Strong pair"][1, 0], 60.0)
+        return e_kmp2, kdosv, kpno
 
     def test_periodic_pair_index_uses_cell_sub_for_inverse_cells(self):
         index = PeriodicPairIndex(nlo_per_cell=1, nlo=4,
@@ -159,33 +98,28 @@ class PeriodicPairIndexTest(unittest.TestCase):
         self.assertEqual([index.inverse_cell(cell) for cell in range(3)],
                          [0, 2, 1])
 
-    def test_kpno_energy_sum_half_weights_periodic_offdiagonal_arrays_and_pairs(self):
-        mp = KPNOMP2.__new__(KPNOMP2)
-        mp.nlo_per_cell = 1
-        mp.nlo = 3
-        mp._cell_sub = _cell_sub_from_kmesh([3, 1, 1])
-        mp._pair_index = PeriodicPairIndex(mp.nlo_per_cell, mp.nlo,
-                                           mp._cell_sub)
+    def test_self_inverse_2d_cells_match_kmp2(self):
+        e_kmp2, kdosv, kpno = self._run_full_domain([2, 2, 1])
+        self.assertEqual(kdosv.nlo_per_cell, 2)
+        self.assertAlmostEqual(kdosv.e_corr, e_kmp2, delta=1e-6)
+        self.assertAlmostEqual(kpno.e_corr, e_kmp2, delta=1e-6)
 
-        dist_ss = np.array([[10.0, 20.0, 30.0]])
-        dist_os = np.array([[1.0, 2.0, 3.0]])
-        strong_ss = {(0, 0): 5.0, (0, 2): 8.0}
-        strong_os = {(0, 0): 0.5, (0, 2): 0.8}
+        ep_os = kdosv._e_pair_os['Strong pair']
+        cell_energies = [ep_os[(0, 2 * cell_id)] for cell_id in (1, 2, 3)]
+        self.assertGreater(abs(cell_energies[0] - cell_energies[1]), 1e-7)
+        self.assertGreater(abs(cell_energies[0] - cell_energies[2]), 1e-7)
 
-        mp._e_pair_ss = {
-            "Dist pair": dist_ss,
-            "Strong pair": strong_ss,
-        }
-        mp._e_pair_os = {
-            "Dist pair": dist_os,
-            "Strong pair": strong_os,
-        }
+    def test_conjugate_cells_and_ordered_orientations_match_kmp2(self):
+        e_kmp2, kdosv, kpno = self._run_full_domain([3, 1, 1])
+        self.assertEqual(kdosv.nlo_per_cell, 2)
+        self.assertAlmostEqual(kdosv.e_corr, e_kmp2, delta=1e-6)
+        self.assertAlmostEqual(kpno.e_corr, e_kmp2, delta=1e-6)
 
-        total, ss, os = mp._sum_e_corr()
-
-        self.assertEqual(ss, 10.0 + 0.5 * 20.0 + 0.5 * 30.0 + 5.0 + 0.5 * 8.0)
-        self.assertEqual(os, 1.0 + 0.5 * 2.0 + 0.5 * 3.0 + 0.5 + 0.5 * 0.8)
-        self.assertEqual(total, ss + os)
+        ep_os = kdosv._e_pair_os['Strong pair']
+        self.assertGreater(abs(ep_os[(0, 3)] - ep_os[(0, 5)]), 1e-7)
+        self.assertGreater(abs(ep_os[(0, 3)] - ep_os[(1, 2)]), 1e-7)
+        self.assertAlmostEqual(ep_os[(0, 3)], ep_os[(1, 4)], delta=1e-12)
+        self.assertAlmostEqual(ep_os[(0, 5)], ep_os[(1, 2)], delta=1e-12)
 
 
 if __name__ == '__main__':

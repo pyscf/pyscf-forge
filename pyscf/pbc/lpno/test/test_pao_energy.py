@@ -19,7 +19,7 @@
 #         Timothy C. Berkelbach
 #
 
-"""Energy tests for ``pbc_osv_mode='pao'`` against the default refcell mode.
+"""Energy tests for ``pbc_osv_mode='pao'`` against the default canonical mode.
 
 With no truncation (thresh_osv=1e-9, thresh_distpair=0,
 pbc_pao_pair_screening=False, pbc_pao_domain_mode='full'), the PAO-basis OSVs
@@ -37,7 +37,7 @@ from pyscf.pbc.lpno.kpts2supcell import make_translation_symmetric_lo
 
 
 class PAOEnergyEquivalenceTest(unittest.TestCase):
-    """kdOSVMP2 and KPNOMP2 with full PAO domains match the default refcell mode."""
+    """kdOSVMP2 and KPNOMP2 with full PAO domains match the default canonical mode."""
 
     @classmethod
     def setUpClass(cls):
@@ -66,8 +66,8 @@ class PAOEnergyEquivalenceTest(unittest.TestCase):
         return m
 
     def test_pao_full_domain_matches_default_full_domain(self):
-        """Full-domain PAO e_corr agrees with the refcell e_corr."""
-        m_default = self._make_full_domain_driver('refcell')
+        """Full-domain PAO e_corr agrees with the canonical e_corr."""
+        m_default = self._make_full_domain_driver('canonical')
         m_default.kernel()
         e_default = m_default.e_corr
 
@@ -80,14 +80,14 @@ class PAOEnergyEquivalenceTest(unittest.TestCase):
             e_pao, e_default, delta=1e-7,
             msg=(
                 f"PAO full-domain e_corr ({e_pao:.10f}) differs from "
-                f"default refcell e_corr ({e_default:.10f}) by {delta:.3e} Ha "
+                f"default canonical e_corr ({e_default:.10f}) by {delta:.3e} Ha "
                 f"(tolerance 1e-7 Ha)"
             ),
         )
 
     def test_kpno_pao_full_domain_matches_default_full_domain(self):
-        """Full-domain PAO KPNOMP2 e_corr agrees with the refcell e_corr."""
-        m_default = self._make_full_domain_driver('refcell', KPNOMP2)
+        """Full-domain PAO KPNOMP2 e_corr agrees with the canonical e_corr."""
+        m_default = self._make_full_domain_driver('canonical', KPNOMP2)
         m_default.kernel()
         e_default = m_default.e_corr
 
@@ -100,16 +100,34 @@ class PAOEnergyEquivalenceTest(unittest.TestCase):
             e_pao, e_default, delta=1e-7,
             msg=(
                 f"PAO full-domain KPNOMP2 e_corr ({e_pao:.10f}) differs from "
-                f"default refcell e_corr ({e_default:.10f}) by {delta:.3e} Ha "
+                f"default canonical e_corr ({e_default:.10f}) by {delta:.3e} Ha "
                 f"(tolerance 1e-7 Ha)"
             ),
         )
+
+    def test_refcell_alias_matches_canonical(self):
+        """Legacy pbc_osv_mode='refcell' matches default 'canonical'."""
+        for cls in (kdOSVMP2, KPNOMP2):
+            with self.subTest(cls=cls.__name__):
+                m_default = cls(self.kmf, self.lo_coeff, kmesh=self.kmesh)
+                self.assertEqual(m_default.pbc_osv_mode, 'canonical')
+                m_default.kernel()
+
+                m_alias = cls(self.kmf, self.lo_coeff, kmesh=self.kmesh)
+                m_alias.pbc_osv_mode = 'refcell'
+                m_alias.kernel()
+
+                self.assertAlmostEqual(m_alias.e_corr, m_default.e_corr, delta=1e-12)
+                self.assertAlmostEqual(m_alias.e_corr_os, m_default.e_corr_os, delta=1e-12)
+                self.assertAlmostEqual(m_alias.e_corr_ss, m_default.e_corr_ss, delta=1e-12)
 
     def test_unknown_osv_mode_raises(self):
         for cls in (kdOSVMP2, KPNOMP2):
             with self.subTest(cls=cls.__name__):
                 m = self._make_full_domain_driver('PAO', cls)
-                with self.assertRaisesRegex(ValueError, "pbc_osv_mode 'PAO'"):
+                with self.assertRaisesRegex(
+                    ValueError, r"pbc_osv_mode 'PAO'; choose 'canonical' or 'pao'"
+                ):
                     m.kernel()
 
 

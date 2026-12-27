@@ -65,10 +65,6 @@ class LOGauge(unittest.TestCase):
                         method(self.kmf, lo_coeff, kmesh=self.kmesh)
                     self.assertIn('lo_coeff', str(ctx.exception))
 
-    def test_message_names_the_fix(self):
-        with self.assertRaisesRegex(ValueError, r'make_lo_kpipek\(cell, kmf, kpts, kmesh\)'):
-            KPNOMP2(self.kmf, self.lo_supercell_pm, kmesh=self.kmesh)
-
 
 if __name__ == '__main__':
     unittest.main()

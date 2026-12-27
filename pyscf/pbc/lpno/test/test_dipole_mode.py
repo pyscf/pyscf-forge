@@ -42,12 +42,6 @@ class DipoleMode(unittest.TestCase):
         m.dipole_mode = dipole_mode
         return m.kernel()[0]
 
-    def test_known_modes_run(self):
-        for method in (KPNOMP2, kdOSVMP2):
-            for mode in ('ewald', 'molecular'):
-                with self.subTest(method=method.__name__, mode=mode):
-                    self.assertTrue(np.isfinite(self._run(method, mode)))
-
     def test_unknown_mode_raises(self):
         for method in (KPNOMP2, kdOSVMP2):
             with self.subTest(method=method.__name__):

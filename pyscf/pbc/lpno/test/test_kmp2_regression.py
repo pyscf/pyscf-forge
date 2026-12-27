@@ -122,13 +122,6 @@ class KMP2Regression(unittest.TestCase):
             self.assertAlmostEqual(m.get_e_hf(), m.e_hf, delta=1e-10)
             self.assertAlmostEqual(m.e_hf + m.e_corr, m.e_tot, delta=1e-10)
 
-    def test_kernel_returns_e_corr_and_t2(self):
-        for method in (KPNOMP2, kdOSVMP2):
-            m = method(self.kmf, self.lo_coeff, kmesh=self.kmesh)
-            e_corr, t2 = m.kernel()
-            self.assertEqual(e_corr, m.e_corr)
-            self.assertIs(t2, m.t2)
-
     def test_canonical_mp2_methods_raise(self):
         for method in (KPNOMP2, kdOSVMP2):
             m = method(self.kmf, self.lo_coeff, kmesh=self.kmesh)

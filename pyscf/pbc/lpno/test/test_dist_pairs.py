@@ -62,9 +62,10 @@ class DistantPairs(unittest.TestCase):
 
     def _cases(self):
         for dipole_mode in ('ewald', 'molecular'):
-            yield KPNOMP2, 'refcell', dipole_mode
+            yield KPNOMP2, 'canonical', dipole_mode
             yield KPNOMP2, 'pao', dipole_mode
-            yield kdOSVMP2, 'refcell', dipole_mode
+            yield kdOSVMP2, 'canonical', dipole_mode
+            yield kdOSVMP2, 'pao', dipole_mode
 
     def _screen(self, m):
         '''Run the screening alone and return the DistantPairDensity it fills.'''
@@ -100,7 +101,7 @@ class DistantPairs(unittest.TestCase):
 
     def test_all_tiers_follow_the_local_functional(self):
         nocc = self.lo.shape[1] // len(self.kmf.kpts)
-        for mode in ('refcell', 'pao'):
+        for mode in ('canonical', 'pao'):
             for dipole_mode in ('ewald', 'molecular'):
                 with self.subTest(mode=mode, dipole=dipole_mode):
                     m = self._driver(KPNOMP2, mode, dipole_mode)
@@ -114,8 +115,18 @@ class DistantPairs(unittest.TestCase):
                                        for t in ('Strong pair', 'Weak pair', 'Dist pair'))
                     self.assertAlmostEqual(tr, -e_amplitudes, delta=PRECISION)
 
+    def test_kdosv_screened_pao_matches_canonical(self):
+        for dipole_mode in ('ewald', 'molecular'):
+            m_ref = self._driver(kdOSVMP2, 'canonical', dipole_mode).run()
+            m_pao = self._driver(kdOSVMP2, 'pao', dipole_mode).run()
+            with self.subTest(dipole=dipole_mode):
+                self.assertTrue(m_pao.pair_data.mask_dist.any())
+                self.assertAlmostEqual(m_pao.e_corr, m_ref.e_corr, delta=1e-10)
+                self.assertAlmostEqual(m_pao.e_corr_os, m_ref.e_corr_os, delta=1e-10)
+                self.assertAlmostEqual(m_pao.e_corr_ss, m_ref.e_corr_ss, delta=1e-10)
+
     def test_no_distant_pairs_no_prescreening_density(self):
-        m = self._driver(KPNOMP2, 'refcell', 'ewald')
+        m = self._driver(KPNOMP2, 'canonical', 'ewald')
         m.thresh_distpair = 1e-9
         m.run()
         self.assertIsNone(m.pair_data.dist_dvv)

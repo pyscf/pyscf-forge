@@ -28,7 +28,7 @@ import unittest
 import numpy as np
 from pyscf.pbc import gto, scf
 
-from pyscf.pbc.lpno import KPNOMP2, make_lo_kpipek
+from pyscf.pbc.lpno import KPNOMP2, make_lo_kpipek, make_lo_kscdm
 from pyscf.pbc.lpno.kpts2supcell import make_translation_symmetric_lo
 
 
@@ -64,6 +64,8 @@ class SpaceGroupKpoints(unittest.TestCase):
                 self.cell, self.kmf_sg, self.kpts_sg, self.kmesh)
         with self.assertRaises(NotImplementedError):
             make_lo_kpipek(self.cell, self.kmf_sg, self.kpts_sg, self.kmesh)
+        with self.assertRaises(NotImplementedError):
+            make_lo_kscdm(self.cell, self.kmf_sg, self.kpts_sg, self.kmesh)
 
 
 if __name__ == '__main__':
