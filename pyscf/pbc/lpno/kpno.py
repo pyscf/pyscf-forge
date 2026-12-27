@@ -39,6 +39,95 @@ from pyscf.pbc.lpno import pair_data as pair_data_mod
 
 einsum = lib.einsum
 
+THRESH_PRESETS = {
+    'loose': {
+        'thresh_pno': 1e-6,
+        'thresh_osv': 3e-5,
+        'thresh_distpair': 3e-6,
+        'thresh_weakpair': 3e-5,
+        'thresh_coupling': 1e-5,
+        'promote_screened_pairs': False,
+        'pbc_pao_doi_thresh': 5e-3,
+    },
+    'normal': {
+        'thresh_pno': 3e-7,
+        'thresh_osv': 3e-5,
+        'thresh_distpair': 1e-6,
+        'thresh_weakpair': 3e-6,
+        'thresh_coupling': 1e-5,
+        'promote_screened_pairs': False,
+        'pbc_pao_doi_thresh': 3e-3,
+    },
+    'tight': {
+        'thresh_pno': 1e-7,
+        'thresh_osv': 1e-5,
+        'thresh_distpair': 3e-7,
+        'thresh_weakpair': 1e-6,
+        'thresh_coupling': 1e-6,
+        'promote_screened_pairs': False,
+        'pbc_pao_doi_thresh': 1e-3,
+    },
+    'verytight': {
+        'thresh_pno': 1e-8,
+        'thresh_osv': 1e-5,
+        'thresh_distpair': 1e-7,
+        'thresh_weakpair': 3e-7,
+        'thresh_coupling': 1e-6,
+        'promote_screened_pairs': False,
+        'pbc_pao_doi_thresh': 5e-4,
+    },
+}
+
+OSV_THRESH_PRESETS = {
+    'loose': {
+        'thresh_osv': 3e-5,
+        'thresh_distpair': 3e-6,
+        'thresh_coupling': 1e-5,
+        'pbc_pao_doi_thresh': 5e-3,
+    },
+    'normal': {
+        'thresh_osv': 1e-5,
+        'thresh_distpair': 1e-6,
+        'thresh_coupling': 1e-5,
+        'pbc_pao_doi_thresh': 3e-3,
+    },
+    'tight': {
+        'thresh_osv': 3e-6,
+        'thresh_distpair': 3e-7,
+        'thresh_coupling': 1e-6,
+        'pbc_pao_doi_thresh': 1e-3,
+    },
+    'verytight': {
+        'thresh_osv': 1e-6,
+        'thresh_distpair': 1e-7,
+        'thresh_coupling': 1e-6,
+        'pbc_pao_doi_thresh': 5e-4,
+    },
+}
+
+
+def set_thresholds(mp, tier):
+    """Apply a calibrated threshold preset (loose, normal, tight, verytight) to ``mp``."""
+    presets = (
+        OSV_THRESH_PRESETS
+        if hasattr(mp, 'thresh_osv') and not hasattr(mp, 'thresh_pno')
+        else THRESH_PRESETS
+    )
+    if not isinstance(tier, str):
+        raise ValueError(
+            f"unknown threshold preset {tier!r}; choose from {tuple(presets)}"
+        )
+    key = tier.strip().lower().replace('-', '').replace('_', '')
+    preset = presets.get(key)
+    if preset is None:
+        raise ValueError(
+            f"unknown threshold preset {tier!r}; choose from {tuple(presets)}"
+        )
+    for attr, val in preset.items():
+        if hasattr(mp, attr):
+            setattr(mp, attr, val)
+    return mp
+
 
 class KPNOMP2(KPointReferenceMixin, LocalMP2Base):
     '''Pair natural orbital (PNO) MP2 for periodic systems with k-point sampling.
@@ -90,13 +179,13 @@ class KPNOMP2(KPointReferenceMixin, LocalMP2Base):
         thresh_osv : float
             OSV truncation threshold. PNOs are built within the joint OSV
             space of a pair, so it bounds the accuracy of the method.
-            Default is thresh_pno**0.5 / 3, limited to [1e-5, 3e-5].
+            Default is thresh_pno**0.5 / 10, limited to [1e-5, 3e-5].
         thresh_weakpair : float
             Energy cutoff in Hartree on the semicanonical energy of a pair in
             its joint OSV space. A pair below it is a weak pair, which adds
             its semicanonical energy only and is not coupled to other pairs.
-            Default is
-            min(3e-6, thresh_pno**0.5 / 10).
+            Default is min(3e-6, 10 * thresh_pno) (0 when thresh_pno is None
+            or <= 1e-9).
         thresh_pno_ene : float
             Smallest fraction of the semicanonical pair energy that the PNOs
             recover (Eq. 19 of Werner et al., JCTC 2015, 11, 484). It prevents
@@ -106,18 +195,23 @@ class KPNOMP2(KPointReferenceMixin, LocalMP2Base):
         compress_diagpair : bool
             Whether to compress diagonal pairs with PNOs. Default False.
         pbc_osv_mode : str
-            Virtual space in which the OSVs are built: 'refcell' (default), the
-            canonical virtual orbitals, or 'pao' (experimental), projected
-            atomic orbitals of an atom domain.
+            Virtual space in which the OSVs are built: 'canonical' (default;
+            'refcell' is a legacy alias), the supercell canonical virtual
+            orbitals, or 'pao', projected atomic orbitals of an atom domain.
         pbc_ao2mo_mode : str
-            Density-fitting integrals: 'incore', 'outcore' (on disk), 'direct'
-            (PAO mode only, without frozen virtuals or assigned orbitals) or
-            'auto' (default), which picks 'direct' where it can and 'incore'
-            otherwise. 'incore' falls back to 'outcore' when max_memory is too
-            small.
+            Density-fitting integrals: 'auto' (default, memory-budgeted B_k
+            caching in PAO mode or incore otherwise), 'incore', 'direct' (PAO
+            two-pass streaming), or 'outcore' (on disk).
         pbc_pao_domain_mode : str
-            Atom domains of the PAOs: 'full' (default, all atoms), 'bp'
-            (Boughton-Pulay) or 'principal' (largest Mulliken populations).
+            Atom domains of the PAOs: 'full' (default, all atoms), 'doi'
+            (periodic differential overlap integrals), 'bp' (Boughton-Pulay),
+            or 'principal' (largest Mulliken populations).
+        pbc_pao_doi_thresh : float
+            DOI score cutoff for 'doi' domains. Default 3e-3.
+        pbc_pao_doi_metric : str
+            DOI aggregation metric: 'shell_max' (default) or 'frob'.
+        pbc_pao_doi_grid_level : int
+            Primitive-cell Becke grid level for 'doi' domains. Default 0.
         pbc_pao_bp_thresh : float
             Completeness threshold of the 'bp' domains. Default 0.999.
         pbc_pao_principal_thresh : float
@@ -126,16 +220,16 @@ class KPNOMP2(KPointReferenceMixin, LocalMP2Base):
             Atomic charge that selects atoms of the 'bp' or 'principal' domains.
             Default None, which is min(0.05, 5*(1-pbc_pao_bp_thresh)) for 'bp'
             and no charge criterion for 'principal'.
-        pbc_pao_pair_screening : bool
+        pbc_pao_pair_screening : bool or None
             Whether thresh_distpair screens distant pairs in PAO mode. Default
-            True.
+            None (enabled whenever thresh_distpair > 0).
         thresh_foo : float
             Residual coupling through LO Fock elements |F_ik| <= thresh_foo is
             neglected. Default 1e-5.
         promote_screened_pairs : bool
             Whether the strong-pair residuals also couple through the LO Fock
             matrix to distant pairs, whose amplitudes stay at their
-            semicanonical values. Default True. Not used with kappa.
+            semicanonical values. Default False. Not used with kappa.
         t2_clip_max : float
             Largest magnitude of an amplitude element in each update of the
             iterative solver. Default None (no clipping). Not used with kappa.
@@ -143,7 +237,8 @@ class KPNOMP2(KPointReferenceMixin, LocalMP2Base):
             Energy cutoff in Hartree on the dipole estimate of each pair
             energy. A pair whose estimate is smaller in magnitude is a
             distant pair: its amplitudes are not solved, and its estimate is
-            added to e_corr. Default 1e-6. Set 0 to disable the screening.
+            added to e_corr. Default is min(1e-6, thresh_weakpair / 3)
+            (0 when thresh_pno is None or <= 1e-9). Set 0 to disable screening.
         dipole_mode : str
             Dipole estimate used for thresh_distpair, 'ewald' (lattice-summed,
             the default) or 'molecular' (bare dipole interaction, which is
@@ -155,16 +250,19 @@ class KPNOMP2(KPointReferenceMixin, LocalMP2Base):
             initial-guess amplitudes, and skip screened-pair promotions with
             nonzero dipole estimate ``|F| * sqrt(|E_dist|) < thresh_coupling``.
             Logs the dropped count and the sum of initial-guess estimates.
-            Default is 0 (disabled).
+            Default is 1e-5 (auto-disabled when ``thresh_pno`` is None or
+            ``<= 1e-9``, ``thresh_foo <= 0``, or ``kappa`` is set).
     '''
     ao2mo = _pbc_ao2mo.get_eris
     OSV = osv_mod.OSV
     PairDomain = pd_mod.PairDomain_kPNO
     _keys = {'kpts', '_kscf', 'nlo', 'nlo_per_cell', 'pbc_ao2mo_mode',
              'pbc_osv_mode', 'promote_screened_pairs', 'keep_pair_data',
-             'thresh_coupling', 'kappa', '_kappa', *kpao_mp2_mod.PAO_KEYS,
-             'thresh_pno', 'thresh_pno_ene', 'thresh_psv_lindep', 'compress_diagpair',
-             'pno_coeff', 't2_clip_max', 'with_ex_ene'}
+             'thresh_coupling', '_thresh_coupling', '_thresh_distpair',
+             '_thresh_osv', '_thresh_weakpair', 'kappa', '_kappa',
+             *kpao_mp2_mod.PAO_KEYS, 'thresh_pno', 'thresh_pno_ene',
+             'thresh_psv_lindep', 'compress_diagpair', 'pno_coeff',
+             't2_clip_max', 'with_ex_ene'}
     keep_pair_data = False
     with_ex_ene = True
 
@@ -186,14 +284,15 @@ class KPNOMP2(KPointReferenceMixin, LocalMP2Base):
 
         self._kappa = None
         self.kappa = kappa
-        self.thresh_coupling = 0
+        self._thresh_coupling = None
+        self._thresh_distpair = None
         self.dipole_mode = 'ewald'
 
         self.t2_clip_max = None
         self.pbc_ao2mo_mode = 'auto'
-        self.pbc_osv_mode = 'refcell'
+        self.pbc_osv_mode = 'canonical'
         kpao_mp2_mod.set_default_options(self)
-        self.promote_screened_pairs = True
+        self.promote_screened_pairs = False
 
         self._pair_index = pd_mod.PeriodicPairIndex(
             self.nlo_per_cell, self.nlo, self._cell_sub)
@@ -201,7 +300,7 @@ class KPNOMP2(KPointReferenceMixin, LocalMP2Base):
     @property
     def thresh_osv(self):
         if self._thresh_osv is None:
-            return np.clip((self.thresh_pno or 0)**0.5 / 3, 1e-5, 3e-5)
+            return float(np.clip(max(self.thresh_pno or 0.0, 0.0)**0.5 / 10, 1e-5, 3e-5))
         return self._thresh_osv
 
     @thresh_osv.setter
@@ -209,14 +308,59 @@ class KPNOMP2(KPointReferenceMixin, LocalMP2Base):
         self._thresh_osv = x
 
     @property
+    def thresh_distpair(self):
+        if self._thresh_distpair is not None:
+            return self._thresh_distpair
+        if self.thresh_pno is None or self.thresh_pno <= 1e-9:
+            return 0.0
+        return float(min(1e-6, self.thresh_weakpair / 3.0))
+
+    @thresh_distpair.setter
+    def thresh_distpair(self, x):
+        self._thresh_distpair = x
+
+    @property
     def thresh_weakpair(self):
         if self._thresh_weakpair is None:
-            return min(3e-6, (self.thresh_pno or 0)**0.5 / 10)
+            if self.thresh_pno is None or self.thresh_pno <= 1e-9:
+                return 0.0
+            return float(min(3e-6, 10.0 * self.thresh_pno))
         return self._thresh_weakpair
 
     @thresh_weakpair.setter
     def thresh_weakpair(self, x):
         self._thresh_weakpair = x
+
+    @property
+    def thresh_coupling(self):
+        if self._thresh_coupling is not None:
+            return self._thresh_coupling
+        if self.kappa is not None:
+            return 0.0
+        if (self.thresh_foo or 0) <= 0:
+            return 0.0
+        if self.thresh_pno is None or self.thresh_pno <= 1e-9:
+            return 0.0
+        return 1e-5
+
+    @thresh_coupling.setter
+    def thresh_coupling(self, x):
+        self._thresh_coupling = x
+
+    def set_thresholds(self, tier):
+        return set_thresholds(self, tier)
+
+    def check_sanity(self):
+        super().check_sanity()
+        t_dist = self.thresh_distpair or 0
+        t_weak = self.thresh_weakpair or 0
+        if t_dist > t_weak > 0:
+            logger.new_logger(self).warn(
+                'thresh_distpair (%.3e) > thresh_weakpair (%.3e); '
+                'distant pair screening may bypass the weak-pair tier.',
+                t_dist, t_weak,
+            )
+        return self
 
     @property
     def pno_param(self):
@@ -247,9 +391,10 @@ class KPNOMP2(KPointReferenceMixin, LocalMP2Base):
         log.info('thresh_psv_lindep = %g', self.thresh_psv_lindep)
         log.info('compress_diagpair = %s', self.compress_diagpair)
         log.info('nlo_per_cell = %d', self.nlo_per_cell)
-        if self.pbc_ao2mo_mode == 'auto':
-            eff_mode = _pbc_ao2mo.resolve_ao2mo_mode(self)
-            log.info('pbc_ao2mo_mode = auto (effective: %s)', eff_mode)
+        eff_mode = _pbc_ao2mo.resolve_ao2mo_mode(self)
+        if self.pbc_ao2mo_mode == 'auto' or eff_mode != self.pbc_ao2mo_mode:
+            log.info('pbc_ao2mo_mode = %s (effective: %s)',
+                     self.pbc_ao2mo_mode, eff_mode)
         else:
             log.info('pbc_ao2mo_mode = %s', self.pbc_ao2mo_mode)
         log.info('pbc_osv_mode = %s', self.pbc_osv_mode)
@@ -361,13 +506,20 @@ class KPNOMP2(KPointReferenceMixin, LocalMP2Base):
         osv.F = None
 
         pair_mask_strong = pair_mask & pair_domain.pair_mask_strong
-        pair_domain.pair_mask_residual = pair_mask_domain
-        pair_domain.pair_mask_promoted = pair_mask_domain & ~pair_mask
+        pair_mask_promoted = pair_mask_domain & ~pair_mask
+        pair_domain.pair_mask_promoted = pair_mask_promoted
         pair_domain.pair_mask_strong = pair_mask_strong
+        pair_domain.pair_mask_residual = pair_mask_strong | pair_mask_promoted
+        pair_mask_weak = pair_mask & (~pair_mask_strong)
+
+        if not self.keep_pair_data:
+            for i, j in zip(*np.where(pair_mask_weak), strict=True):
+                i, j = int(i), int(j)
+                pair_domain.e[i].pop(j, None)
+                pair_domain.w[i].pop(j, None)
+                pair_domain.K[i].pop(j, None)
 
         self._update_pair_mask('Strong pair', pair_mask_strong)
-
-        pair_mask_weak = pair_mask & (~pair_mask_strong)
         self._update_pair_mask('Weak pair', pair_mask_weak)
         if self.keep_pair_data:
             self._make_pair_data(pair_domain, pair_mask, pair_mask_weak)
@@ -670,9 +822,25 @@ class KPNOMP2(KPointReferenceMixin, LocalMP2Base):
             e_drop += est
             return False
 
+        strong_pairs = list(pair_domain.loop_strong_pairs())
+        can_dedup = not np.iscomplexobj(foo)
+        if can_dedup:
+            canon_pairs, swap_map = pair_index.split_canonical_pairs(strong_pairs)
+        else:
+            canon_pairs, swap_map = strong_pairs, {}
+        swap_to_canon = {swap: canon for canon, swap in swap_map.items()}
+        pair_domain._residual_canon_pairs = canon_pairs
+        pair_domain._residual_swap_map = swap_map
+
+        def _resolve_t2_key(t2key):
+            canon = swap_to_canon.get(t2key)
+            if canon is not None:
+                return canon, True
+            return t2key, False
+
         k_lists = pair_domain.precompute_k_lists(foo_mask)
         meta = {}
-        for i, j in pair_domain.loop_strong_pairs():
+        for i, j in canon_pairs:
             k_list = k_lists.get((i, j))
             if k_list is None:
                 k_list = pair_domain.loop_k(i, j, foo_mask)
@@ -723,10 +891,16 @@ class KPNOMP2(KPointReferenceMixin, LocalMP2Base):
             ko, lo = orb
             ko_rel = pair_index.relative_lo(ko, x_cell)
             lo_rel = pair_index.relative_lo(lo, x_cell)
-            key = (x_ref, ko_rel, lo_rel)
+            p, q = t2key
+            swap = pair_index.swap_ref_pair(p, q)
+            if swap != (p, q) and swap < (p, q) and swap[1] in w_all[swap[0]]:
+                key = (x_ref, lo_rel, ko_rel)
+                p, q = swap
+                ko_rel, lo_rel = lo_rel, ko_rel
+            else:
+                key = (x_ref, ko_rel, lo_rel)
             val = H.get(key)
             if val is None:
-                p, q = t2key
                 w = w_all[p][q]
                 wt = w[:nosv[p]]
                 wb = w[nosv[p]:]
@@ -754,6 +928,7 @@ class KPNOMP2(KPointReferenceMixin, LocalMP2Base):
                     'denom': denom,
                     'is_diag': i == j,
                     't2_keys': [],
+                    't2_trans': [],
                 }
                 continue
 
@@ -773,12 +948,14 @@ class KPNOMP2(KPointReferenceMixin, LocalMP2Base):
             if bt_size > max_bt_size:
                 max_bt_size = bt_size
 
+            resolved = [_resolve_t2_key(t2key) for t2key, _, _ in ent]
             plans[(i, j)] = {
                 'K': K,
                 'denom': denom,
                 'is_diag': i == j,
                 'S_concat_T': S_concat_T,
-                't2_keys': [t2key for t2key, _, _ in ent],
+                't2_keys': [k for k, _ in resolved],
+                't2_trans': [tr for _, tr in resolved],
                 'f_vals': np.asarray([f for _, _, f in ent], dtype=np.float64),
                 'offs': offs,
             }
@@ -800,6 +977,7 @@ class KPNOMP2(KPointReferenceMixin, LocalMP2Base):
         offs = plan['offs']
         S_T = plan['S_concat_T']
         f_vals = plan['f_vals']
+        t2_trans = plan.get('t2_trans')
         is_diag = plan['is_diag']
         n_pno = plan['K'].shape[0]
         total_k = int(offs[-1])
@@ -810,7 +988,7 @@ class KPNOMP2(KPointReferenceMixin, LocalMP2Base):
             t2_val = get(t2, *key)
             if is_diag:
                 t2_val = t2_val + t2_val.T
-            else:
+            elif not (t2_trans is not None and t2_trans[idx]):
                 t2_val = t2_val.T
             a0 = int(offs[idx])
             a1 = int(offs[idx + 1])
@@ -828,7 +1006,12 @@ class KPNOMP2(KPointReferenceMixin, LocalMP2Base):
             pair_domain.residual_plans = self._build_residual_plans(
                 t2, pair_domain, foo_mask)
 
-        for i, j in pair_domain.loop_strong_pairs():
+        canon_pairs = getattr(pair_domain, '_residual_canon_pairs', None)
+        if canon_pairs is None:
+            canon_pairs = list(pair_domain.loop_strong_pairs())
+        swap_map = getattr(pair_domain, '_residual_swap_map', None) or {}
+
+        for i, j in canon_pairs:
             plan = pair_domain.residual_plans[(i, j)]
             R = self._residual_prepacked(t2new, plan)
             R /= plan['denom']
@@ -839,6 +1022,9 @@ class KPNOMP2(KPointReferenceMixin, LocalMP2Base):
                     R = R * np.minimum(1.0, self.t2_clip_max / np.maximum(t2_abs, 1e-10))
 
             t2new[i, j] = R
+
+        for pair, swap in swap_map.items():
+            t2new[swap] = np.ascontiguousarray(t2new[pair].T)
 
         return t2new
 

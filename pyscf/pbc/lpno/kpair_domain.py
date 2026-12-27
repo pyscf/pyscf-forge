@@ -145,6 +145,34 @@ class PeriodicPairIndex:
         np.fill_diagonal(pair_mask_full, True)
         return pair_mask_full
 
+    def split_canonical_pairs(self, pairs):
+        pair_list = [(int(i), int(j)) for i, j in pairs]
+        pair_set = set(pair_list)
+        canon = []
+        swap_map = {}
+        for i, j in pair_list:
+            swap = self.swap_ref_pair(i, j)
+            if swap < (i, j) and swap in pair_set:
+                continue
+            canon.append((i, j))
+            if swap != (i, j) and swap in pair_set:
+                swap_map[(i, j)] = swap
+        return canon, swap_map
+
+
+def _can_dedup_osv(osv, pair_index):
+    return pair_index is not None and (
+        getattr(osv, "_pair_index", None) is not None or hasattr(osv, "pao")
+    )
+
+
+def _swap_psv_rows(w, ni):
+    return np.ascontiguousarray(np.vstack((w[ni:], w[:ni])))
+
+
+def _transpose_block(a):
+    return np.ascontiguousarray(a.T.conj() if np.iscomplexobj(a) else a.T)
+
 
 _EMPTY_2D = np.zeros((0, 0), dtype=np.float64)
 
@@ -256,7 +284,9 @@ def residual_ovlp_mask(pair_index, foo, thresh_foo, target_mask, source_mask,
     return ovlp_mask
 
 
-def get_kdosv_eris(osv, eris, near_list, with_K=True, with_J=True):
+def get_kdosv_eris(
+    osv, eris, near_list, with_K=True, with_J=True, pair_index=None
+):
     """Calculate dOSV-type ERIs for cell 0 and other cells, treating every pair as interacting.
         K[i,j,R_rel](a_i, b_j) = (i a_i | j b_j)
         J[i,j,R_rel](a_i, b_j) = (j a_i | i b_j)
@@ -271,15 +301,27 @@ def get_kdosv_eris(osv, eris, near_list, with_K=True, with_J=True):
     if not (with_J or with_K):
         return None, None
 
+    if _can_dedup_osv(osv, pair_index):
+        work_list, swap_map = pair_index.split_canonical_pairs(near_list)
+    else:
+        work_list, swap_map = list(near_list), {}
+
     nosv = osv.nosv
     J = {} if with_J else None
     K = {} if with_K else None
+    self_proj = {}
 
-    for i, j in near_list:
-        ivLR, ivLI = eris.get_occ_blk(i, i + 1)
-        ivLR, ivLI = ivLR[0], ivLI[0]
-        iALR = lib.dot(osv.u[i].T.conj(), ivLR)
-        iALI = lib.dot(osv.u[i].T.conj(), ivLI)
+    def get_self_proj(orb):
+        val = self_proj.get(orb)
+        if val is None:
+            vR, vI = eris.get_occ_blk(orb, orb + 1)
+            uT = osv.u[orb].T.conj()
+            val = (lib.dot(uT, vR[0]), lib.dot(uT, vI[0]))
+            self_proj[orb] = val
+        return val
+
+    for i, j in work_list:
+        iALR, iALI = get_self_proj(i)
 
         if j == i:
             Kii = np.empty((nosv[i], nosv[i]))
@@ -290,20 +332,27 @@ def get_kdosv_eris(osv, eris, near_list, with_K=True, with_J=True):
                 J[i, j] = Kii
             continue
 
-        jvLR, jvLI = eris.get_occ_blk(j, j + 1)
-        jvLR, jvLI = jvLR[0], jvLI[0]
         if with_K:
-            jBLR = lib.dot(osv.u[j].T.conj(), jvLR)
-            jBLI = lib.dot(osv.u[j].T.conj(), jvLI)
+            jBLR, jBLI = get_self_proj(j)
             K[i, j] = np.empty((nosv[i], nosv[j]))
             zdotCNtoR(iALR, iALI, jBLR.T, jBLI.T, cR=K[i, j])
         if with_J:
+            ivLR, ivLI = eris.get_occ_blk(i, i + 1)
+            ivLR, ivLI = ivLR[0], ivLI[0]
+            jvLR, jvLI = eris.get_occ_blk(j, j + 1)
+            jvLR, jvLI = jvLR[0], jvLI[0]
             jALR = lib.dot(osv.u[i].T.conj(), jvLR)
             jALI = lib.dot(osv.u[i].T.conj(), jvLI)
             iBLR = lib.dot(osv.u[j].T.conj(), ivLR)
             iBLI = lib.dot(osv.u[j].T.conj(), ivLI)
             J[i, j] = np.empty((nosv[i], nosv[j]))
             zdotCNtoR(jALR, jALI, iBLR.T, iBLI.T, cR=J[i, j])
+
+    for (i, j), swap in swap_map.items():
+        if with_K:
+            K[swap] = _transpose_block(K[i, j])
+        if with_J:
+            J[swap] = _transpose_block(J[i, j])
     return K, J
 
 
@@ -344,10 +393,17 @@ class PSVPairCollector:
         self.strong_pair_mask[i, i] = True
 
     def compress_strong(self, i, j, fac, epsv, wpsv, Kpsv, t2psv, k_pno_in,
-                        eij_psv_os, eij_psv_ss):
+                        eij_psv_os, eij_psv_ss, swap_partner=None):
         self.strong_pair_mask[i, j] = True
+        if swap_partner is not None:
+            self.strong_pair_mask[swap_partner] = True
+        ni = self.osv.nosv[i]
         if self.pno_param is None:
             self.es[i][j], self.ws[i][j], self.Ks[i][j] = epsv, wpsv, Kpsv
+            if swap_partner is not None:
+                self.es[swap_partner[0]][swap_partner[1]] = epsv.copy()
+                self.ws[swap_partner[0]][swap_partner[1]] = _swap_psv_rows(wpsv, ni)
+                self.Ks[swap_partner[0]][swap_partner[1]] = _transpose_block(Kpsv)
             return
 
         occ_energy = self.occ_energy
@@ -375,8 +431,14 @@ class PSVPairCollector:
         self.epair_pno_ss[i, j] = eij_psv_ss - eij_pno_ss
 
         self.es[i][j], self.ws[i][j], self.Ks[i][j] = epno, wpno, Kpno
+        if swap_partner is not None:
+            self.es[swap_partner[0]][swap_partner[1]] = epno.copy()
+            self.ws[swap_partner[0]][swap_partner[1]] = _swap_psv_rows(wpno, ni)
+            self.Ks[swap_partner[0]][swap_partner[1]] = _transpose_block(Kpno)
+            self.epair_pno_os[swap_partner] = self.epair_pno_os[i, j]
+            self.epair_pno_ss[swap_partner] = self.epair_pno_ss[i, j]
 
-    def finish_pair(self, i, j, fac, epsv, wpsv, Kpsv):
+    def finish_pair(self, i, j, fac, epsv, wpsv, Kpsv, swap_partner=None):
         occ_energy = self.occ_energy
         if self.kappa is None:
             t2psv = Kpsv / (occ_energy[i] + occ_energy[j] - (epsv[:, None] + epsv))
@@ -398,6 +460,24 @@ class PSVPairCollector:
         self.epair_psv_ss[i, j] = eij_psv_ss
 
         es, ws, Ks = self.es, self.ws, self.Ks
+        if swap_partner is not None:
+            self.epair_psv_os[swap_partner] = eij_psv_os
+            self.epair_psv_ss[swap_partner] = eij_psv_ss
+            if abs(eij_psv) < self.thresh_weakpair:
+                self.strong_pair_mask[i, j] = False
+                self.strong_pair_mask[swap_partner] = False
+                if self.keep_weak_domains:
+                    ni = self.osv.nosv[i]
+                    es[i][j], ws[i][j], Ks[i][j] = epsv, wpsv, Kpsv
+                    es[swap_partner[0]][swap_partner[1]] = epsv.copy()
+                    ws[swap_partner[0]][swap_partner[1]] = _swap_psv_rows(wpsv, ni)
+                    Ks[swap_partner[0]][swap_partner[1]] = _transpose_block(Kpsv)
+                return
+            self.compress_strong(
+                i, j, fac, epsv, wpsv, Kpsv, t2psv, k_pno_in,
+                eij_psv_os, eij_psv_ss, swap_partner=swap_partner)
+            return
+
         deferred_weak = self.deferred_weak
         pair_index = self.pair_index
         swap = pair_index.swap_ref_pair(i, j) if pair_index is not None else None
@@ -464,6 +544,7 @@ def get_kpsv_eri(
     Calculate PSV/PNO ERIs for k-point calculations by looping over reference
     cell orbitals `i` and all supercell orbitals `j`.
     """
+    can_dedup = _can_dedup_osv(osv, pair_index)
     nosv = osv.nosv
     pairs = PSVPairCollector(
         osv, pair_mask, occ_energy, pno_param, nlo_per_cell, nlo,
@@ -487,6 +568,14 @@ def get_kpsv_eri(
                 pairs.add_uncompressed_diagonal(i, Kii)
                 continue
 
+            swap_partner = None
+            if can_dedup:
+                swap = pair_index.swap_ref_pair(i, j)
+                if swap < (i, j) and pair_mask[swap]:
+                    continue
+                if swap != (i, j) and pair_mask[swap]:
+                    swap_partner = swap
+
             s = np.eye(nosv[i] + nosv[j])
             s_ij = osv.S[max(i, j), min(i, j)]
             if i > j:
@@ -505,9 +594,9 @@ def get_kpsv_eri(
                 f[nosv[i] :, : nosv[i]] = f_ij
 
             epsv, wpsv = safe_eigh(f, s, lindep_thr=thresh_psv_lindep)
-            pair_data.append((j, fac, epsv, wpsv))
+            pair_data.append((j, fac, epsv, wpsv, swap_partner))
 
-        for j, fac, epsv, wpsv in pair_data:
+        for j, fac, epsv, wpsv, swap_partner in pair_data:
             ni = nosv[i]
             upsv = lib.dot(osv.u[i], wpsv[:ni]) + lib.dot(osv.u[j], wpsv[ni:])
             iALR = lib.dot(upsv.T.conj(), ivLR)
@@ -518,7 +607,7 @@ def get_kpsv_eri(
             jBLI = lib.dot(upsv.T.conj(), jvLI)
             Kpsv = np.empty((iALR.shape[0], jBLR.shape[0]))
             zdotCNtoR(iALR, iALI, jBLR.T, jBLI.T, cR=Kpsv)
-            pairs.finish_pair(i, j, fac, epsv, wpsv, Kpsv)
+            pairs.finish_pair(i, j, fac, epsv, wpsv, Kpsv, swap_partner=swap_partner)
 
     return pairs.results()
 
@@ -899,7 +988,11 @@ class PairDomain_kdOSV(lib.StreamObject):
 
     def build(self, with_J):
         self.K, self.J = get_kdosv_eris(
-            self.osv, self.eris, self.near_list, with_J=with_J
+            self.osv,
+            self.eris,
+            self.near_list,
+            with_J=with_J,
+            pair_index=self.pair_index,
         )
 
     def loop_pair(self):

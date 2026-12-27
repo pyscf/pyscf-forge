@@ -73,18 +73,23 @@ class kdOSVMP2(KPointReferenceMixin, LocalMP2Base):
             Keep the OSV bases and the other data in pair_data. Default is
             False. Set it before kernel().
         pbc_osv_mode : str
-            Virtual space in which the OSVs are built: 'refcell' (default), the
-            canonical virtual orbitals, or 'pao' (experimental), projected
-            atomic orbitals of an atom domain.
+            Virtual space in which the OSVs are built: 'canonical' (default;
+            'refcell' is a legacy alias), the supercell canonical virtual
+            orbitals, or 'pao', projected atomic orbitals of an atom domain.
         pbc_ao2mo_mode : str
-            Density-fitting integrals: 'incore', 'outcore' (on disk), 'direct'
-            (PAO mode only, without frozen virtuals or assigned orbitals) or
-            'auto' (default), which picks 'direct' where it can and 'incore'
-            otherwise. 'incore' falls back to 'outcore' when max_memory is too
-            small.
+            Density-fitting integrals: 'auto' (default, memory-budgeted B_k
+            caching in PAO mode or incore otherwise), 'incore', 'direct' (PAO
+            two-pass streaming), or 'outcore' (on disk).
         pbc_pao_domain_mode : str
-            Atom domains of the PAOs: 'full' (default, all atoms), 'bp'
-            (Boughton-Pulay) or 'principal' (largest Mulliken populations).
+            Atom domains of the PAOs: 'full' (default, all atoms), 'doi'
+            (periodic differential overlap integrals), 'bp' (Boughton-Pulay),
+            or 'principal' (largest Mulliken populations).
+        pbc_pao_doi_thresh : float
+            DOI score cutoff for 'doi' domains. Default 3e-3.
+        pbc_pao_doi_metric : str
+            DOI aggregation metric: 'shell_max' (default) or 'frob'.
+        pbc_pao_doi_grid_level : int
+            Primitive-cell Becke grid level for 'doi' domains. Default 0.
         pbc_pao_bp_thresh : float
             Completeness threshold of the 'bp' domains. Default 0.999.
         pbc_pao_principal_thresh : float
@@ -93,9 +98,9 @@ class kdOSVMP2(KPointReferenceMixin, LocalMP2Base):
             Atomic charge that selects atoms of the 'bp' or 'principal' domains.
             Default None, which is min(0.05, 5*(1-pbc_pao_bp_thresh)) for 'bp'
             and no charge criterion for 'principal'.
-        pbc_pao_pair_screening : bool
+        pbc_pao_pair_screening : bool or None
             Whether thresh_distpair screens distant pairs in PAO mode. Default
-            True.
+            None (enabled whenever thresh_distpair > 0).
         thresh_foo : float
             Residual coupling through LO Fock elements |F_ik| <= thresh_foo is
             neglected. Default 1e-5.
@@ -114,7 +119,8 @@ class kdOSVMP2(KPointReferenceMixin, LocalMP2Base):
             ``use_stacked_residual=True``, or current amplitudes in
             ``residual()``). Logs the dropped count and the sum of
             initial-guess estimates in ``_build_residual_plans()``.
-            Default is 0 (disabled).
+            Default is 1e-5 (auto-disabled when ``thresh_osv`` is None or
+            ``<= 1e-8``, or ``thresh_foo <= 0``).
     '''
 
     ao2mo = _pbc_ao2mo.get_eris
@@ -122,7 +128,8 @@ class kdOSVMP2(KPointReferenceMixin, LocalMP2Base):
     PairDomain = pd_mod.PairDomain_kdOSV
     _keys = {'kpts', '_kscf', 'nlo', 'nlo_per_cell', 'pbc_ao2mo_mode',
              'pbc_osv_mode', *kpao_mp2_mod.PAO_KEYS,
-             'keep_pair_data', 'thresh_coupling', 'osv_coeff', 'use_stacked_residual'}
+             'keep_pair_data', 'thresh_coupling', '_thresh_coupling',
+             'osv_coeff', 'use_stacked_residual'}
     keep_pair_data = False
 
     def __init__(self, kmf, lo_coeff, thresh_osv=1e-5, frozen=None, mf=None, kmesh=None):
@@ -134,14 +141,32 @@ class kdOSVMP2(KPointReferenceMixin, LocalMP2Base):
         if mf is None:
             self._set_kspace_reference()
 
-        self.thresh_coupling = 0
+        self._thresh_coupling = None
         self.dipole_mode = 'ewald'
         self.pbc_ao2mo_mode = 'auto'
-        self.pbc_osv_mode = 'refcell'
+        self.pbc_osv_mode = 'canonical'
         kpao_mp2_mod.set_default_options(self)
         self.use_stacked_residual = True
         self._pair_index = pd_mod.PeriodicPairIndex(
             self.nlo_per_cell, self.nlo, self._cell_sub)
+
+    @property
+    def thresh_coupling(self):
+        if self._thresh_coupling is not None:
+            return self._thresh_coupling
+        if (self.thresh_foo or 0) <= 0:
+            return 0.0
+        if self.thresh_osv is None or self.thresh_osv <= 1e-8:
+            return 0.0
+        return 1e-5
+
+    @thresh_coupling.setter
+    def thresh_coupling(self, x):
+        self._thresh_coupling = x
+
+    def set_thresholds(self, tier):
+        from pyscf.pbc.lpno.kpno import set_thresholds
+        return set_thresholds(self, tier)
 
     def _reset_run_state(self):
         super()._reset_run_state()
@@ -151,9 +176,10 @@ class kdOSVMP2(KPointReferenceMixin, LocalMP2Base):
         super().dump_flags(verbose)
         log = logger.new_logger(self, verbose)
         log.info('nlo_per_cell = %d', self.nlo_per_cell)
-        if self.pbc_ao2mo_mode == 'auto':
-            eff_mode = _pbc_ao2mo.resolve_ao2mo_mode(self)
-            log.info('pbc_ao2mo_mode = auto (effective: %s)', eff_mode)
+        eff_mode = _pbc_ao2mo.resolve_ao2mo_mode(self)
+        if self.pbc_ao2mo_mode == 'auto' or eff_mode != self.pbc_ao2mo_mode:
+            log.info('pbc_ao2mo_mode = %s (effective: %s)',
+                     self.pbc_ao2mo_mode, eff_mode)
         else:
             log.info('pbc_ao2mo_mode = %s', self.pbc_ao2mo_mode)
         log.info('pbc_osv_mode = %s', self.pbc_osv_mode)
@@ -322,7 +348,13 @@ class kdOSVMP2(KPointReferenceMixin, LocalMP2Base):
             pair_domain.residual_plans = self._build_residual_plans(
                 t2, pair_domain, foo_mask)
 
-        for i, j in pair_domain.loop_pair():
+        canon_pairs = getattr(pair_domain, '_residual_canon_pairs', None)
+        if canon_pairs is None:
+            canon_pairs = list(pair_domain.loop_pair())
+        swap_map = getattr(pair_domain, '_residual_swap_map', None) or {}
+
+        iter_pairs = canon_pairs if use_prepacked else pair_domain.loop_pair()
+        for i, j in iter_pairs:
             if use_prepacked:
                 R = self._residual_prepacked(t2new,
                                              pair_domain.residual_plans[(i, j)])
@@ -332,6 +364,9 @@ class kdOSVMP2(KPointReferenceMixin, LocalMP2Base):
             e_osv_j = osv.e[j]
             denom = moe_lo[i] + moe_lo[j] - (e_osv_i[:, None] + e_osv_j)
             t2new[i, j] = R / denom
+        if use_prepacked:
+            for pair, swap in swap_map.items():
+                t2new[swap] = np.ascontiguousarray(t2new[pair].T)
         return t2new
 
     def residual(self, t2, pair_domain, i, j, foo_mask):
@@ -399,11 +434,32 @@ class kdOSVMP2(KPointReferenceMixin, LocalMP2Base):
             e_drop += est
             return False
 
-        for i, j in pair_domain.loop_pair():
+        all_pairs = list(pair_domain.loop_pair())
+        can_dedup = (
+            not np.iscomplexobj(foo)
+            and pd_mod._can_dedup_osv(pair_domain.osv, pair_index)
+        )
+        if can_dedup:
+            canon_pairs, swap_map = pair_index.split_canonical_pairs(all_pairs)
+        else:
+            canon_pairs, swap_map = all_pairs, {}
+        swap_to_canon = {swap: canon for canon, swap in swap_map.items()}
+        pair_domain._residual_canon_pairs = canon_pairs
+        pair_domain._residual_swap_map = swap_map
+
+        def _resolve_key(key):
+            canon = swap_to_canon.get(key)
+            if canon is not None:
+                return canon, True
+            return key, False
+
+        for i, j in canon_pairs:
             term1_keys = []
+            term1_trans = []
             term1_fock = []
             term1_S = []
             term2_keys = []
+            term2_trans = []
             term2_fock = []
             term2_S = []
 
@@ -413,38 +469,45 @@ class kdOSVMP2(KPointReferenceMixin, LocalMP2Base):
 
                 if k != j and foo_mask[k, j] and (i, k) in t2:
                     S_kj = S[max(k, j), min(k, j)]
-                    if k < j: S_kj = S_kj.T.conj()
+                    if k < j:
+                        S_kj = S_kj.T.conj()
                     if S_kj.shape != (nosv[k], nosv[j]):
                         raise ValueError(
                             f'Missing OSV overlap block S[{k}, {j}]: '
                             f'expected {(nosv[k], nosv[j])}, got {S_kj.shape}')
                     if S_kj.size and _keep((i, k), foo[k, j], t2[i, k]):
-                        term1_keys.append((i, k))
+                        src_key, src_tr = _resolve_key((i, k))
+                        term1_keys.append(src_key)
+                        term1_trans.append(src_tr)
                         term1_fock.append(foo[k, j])
-                        term1_S.append(np.ascontiguousarray(S_kj))
+                        term1_S.append(S_kj)
 
                 if k != i and foo_mask[i, k] and (k_ref, j_shifted) in t2:
                     S_ik = S[max(i, k), min(i, k)]
-                    if i < k: S_ik = S_ik.T.conj()
+                    if i < k:
+                        S_ik = S_ik.T.conj()
                     if S_ik.shape != (nosv[i], nosv[k]):
                         raise ValueError(
                             f'Missing OSV overlap block S[{i}, {k}]: '
                             f'expected {(nosv[i], nosv[k])}, got {S_ik.shape}')
                     if S_ik.size and _keep((k_ref, j_shifted), foo[i, k], t2[k_ref, j_shifted]):
-                        term2_keys.append((k_ref, j_shifted))
+                        src_key, src_tr = _resolve_key((k_ref, j_shifted))
+                        term2_keys.append(src_key)
+                        term2_trans.append(src_tr)
                         term2_fock.append(foo[i, k])
-                        term2_S.append(np.ascontiguousarray(S_ik))
+                        term2_S.append(S_ik)
 
-            plan = {'K': pair_domain.K[i, j]}
-            plan['term1_keys'] = term1_keys
-            plan['term1_fock'] = np.ascontiguousarray(term1_fock, dtype=np.float64)
-            plan['term1_R'] = np.vstack(term1_S) if term1_S else None
-            plan['term2_keys'] = term2_keys
-            plan['term2_fock'] = np.ascontiguousarray(term2_fock, dtype=np.float64)
-            plan['term2_L'] = np.hstack(
-                [f * s for f, s in zip(term2_fock, term2_S)]
-            ) if term2_S else None
-            plans[(i, j)] = plan
+            plans[(i, j)] = {
+                'K': pair_domain.K[i, j],
+                'term1_keys': term1_keys,
+                'term1_trans': term1_trans,
+                'term1_fock': np.ascontiguousarray(term1_fock, dtype=np.float64),
+                'term1_S_list': term1_S,
+                'term2_keys': term2_keys,
+                'term2_trans': term2_trans,
+                'term2_fock': np.ascontiguousarray(term2_fock, dtype=np.float64),
+                'term2_S_list': term2_S,
+            }
 
         if tol > 0:
             log.info(
@@ -456,17 +519,19 @@ class kdOSVMP2(KPointReferenceMixin, LocalMP2Base):
     def _residual_prepacked(self, t2, plan):
         term1_keys = plan['term1_keys']
         term2_keys = plan['term2_keys']
-        n_total = len(term1_keys) + len(term2_keys)
-        if n_total == 0:
+        if not term1_keys and not term2_keys:
             return plan['K'].copy()
         R = plan['K'].copy()
-        if term1_keys:
-            L1 = np.hstack([f * t2[key]
-                            for key, f in zip(term1_keys, plan['term1_fock'])])
-            R -= lib.dot(L1, plan['term1_R'])
-        if term2_keys:
-            R2 = np.vstack([t2[key] for key in term2_keys])
-            R -= lib.dot(plan['term2_L'], R2)
+        t1_trans = plan.get('term1_trans')
+        for idx, (key, f, s_blk) in enumerate(zip(
+                term1_keys, plan['term1_fock'], plan['term1_S_list'], strict=True)):
+            tv = t2[key].T if (t1_trans is not None and t1_trans[idx]) else t2[key]
+            R -= f * lib.dot(tv, s_blk)
+        t2_trans = plan.get('term2_trans')
+        for idx, (key, f, s_blk) in enumerate(zip(
+                term2_keys, plan['term2_fock'], plan['term2_S_list'], strict=True)):
+            tv = t2[key].T if (t2_trans is not None and t2_trans[idx]) else t2[key]
+            R -= f * lib.dot(s_blk, tv)
         return R
 
     def _energy_corr_pair(self, pair_domain, t2, with_ex=True):

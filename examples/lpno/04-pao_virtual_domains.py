@@ -19,11 +19,11 @@
 #         Timothy C. Berkelbach
 #
 
-"""kdOSVMP2 and KPNOMP2 with projected atomic orbital (PAO) virtual domains (experimental).
+"""kdOSVMP2 and KPNOMP2 with projected atomic orbital (PAO) virtual domains.
 
-pbc_osv_mode is 'pao' (atom-centered domains) or 'refcell' (the default).
-pbc_pao_domain_mode is 'full', 'bp' (Boughton-Pulay) or 'principal'.
-pbc_pao_bp_thresh is the completeness threshold of the Boughton-Pulay domains.
+pbc_osv_mode is 'pao' (atom-centered domains) or 'canonical' (the default).
+pbc_pao_domain_mode is 'full', 'doi' (differential overlap integral), 'bp'
+(Boughton-Pulay), or 'principal'.
 """
 import os
 import numpy as np
@@ -45,15 +45,16 @@ lo_coeff, kfrozen = make_lo_kpipek(cell, kmf, kpts, kmesh, frozen_per_kpt=1)
 mp = kdOSVMP2(kmf, lo_coeff, frozen=kfrozen, kmesh=kmesh)
 mp.thresh_osv = 1e-5
 mp.pbc_osv_mode = 'pao'
-mp.pbc_pao_domain_mode = 'bp'
-mp.pbc_pao_bp_thresh = 0.999
+mp.pbc_pao_domain_mode = 'doi'
+mp.pbc_pao_doi_thresh = 3e-3
 mp.kernel()
-print(f'kdOSVMP2 (PAO) E_corr = {mp.e_corr:.8f} Ha')
+print(f'kdOSVMP2 (PAO:DOI) E_corr = {mp.e_corr:.8f} Ha')
 
 mp = KPNOMP2(kmf, lo_coeff, frozen=kfrozen, kmesh=kmesh)
 mp.thresh_pno = 1e-8
 mp.thresh_distpair = 1e-8
 mp.pbc_osv_mode = 'pao'
-mp.pbc_pao_domain_mode = 'bp'
+mp.pbc_pao_domain_mode = 'doi'
+mp.pbc_pao_doi_thresh = 1e-3
 mp.kernel()
-print(f'KPNOMP2 (PAO) E_corr = {mp.e_corr:.8f} Ha')
+print(f'KPNOMP2 (PAO:DOI) E_corr = {mp.e_corr:.8f} Ha')

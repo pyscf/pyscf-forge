@@ -135,7 +135,7 @@ class LocalMP2Base(MP2):
         log.info('chkfile = %s', self.chkfile)
         log.info('max_cycle = %d', self.max_cycle)
         log.info('conv_tol = %g', self.conv_tol)
-        log.info('thresh_osv = %g', self.thresh_osv)
+        log.info('thresh_osv = %s', self.thresh_osv)
         log.info('thresh_distpair = %s', self.thresh_distpair)
         log.info('thresh_foo = %g', self.thresh_foo)
         return self

@@ -31,6 +31,7 @@ from pyscf.pbc.lpno.kpair_domain import (
     PairDomain_kdOSV,
     PeriodicPairIndex,
     PSVPairCollector,
+    _transpose_block,
 )
 from pyscf.pbc.lpno.tools import safe_eigh
 
@@ -67,6 +68,79 @@ def _get_projected_blk_batch(eris, occ_idx, projectors):
             for projector in projectors]
 
 
+def _make_kspace_mq_builder(osv, pao, eris, needed_m):
+    """Build k-space Fourier-convolution helper for PAO M_q[(r, orb)] blocks."""
+    pidx = pao.pair_index
+    npc = pidx.nlo_per_cell
+    nkpts = pao.ncell
+    npao_cell = pao.npao_cell
+    phase_conj = np.ascontiguousarray(eris.phase.conj())
+    phase_conj_t = np.ascontiguousarray(phase_conj.T)
+    sqrt_nk = np.sqrt(nkpts)
+
+    active_r = sorted({int(r) for r, _ in needed_m})
+    active_cells = sorted({int(orb) // npc for _, orb in needed_m})
+    cell_to_slot = {c: idx for idx, c in enumerate(active_cells)}
+    pf_act = np.ascontiguousarray(phase_conj[active_cells])
+    pf_act_re = np.ascontiguousarray(pf_act.real)
+    pf_act_im = np.ascontiguousarray(pf_act.imag)
+
+    orb_ref_offs = [0]
+    u_hat_parts = []
+    for orb_ref in range(npc):
+        ui = osv.u[orb_ref]
+        nosv_r = ui.shape[1]
+        orb_ref_offs.append(orb_ref_offs[-1] + nosv_r)
+        ci, li = divmod(pao.get_pao_idx(orb_ref), npao_cell)
+        u_full = np.zeros((nkpts, npao_cell, nosv_r), dtype=np.float64)
+        u_full[ci, li, :] = ui
+        u_hat = (
+            sqrt_nk * lib.dot(phase_conj_t, u_full.reshape(nkpts, -1))
+        ).reshape(nkpts, npao_cell, nosv_r)
+        u_hat_parts.append(u_hat.transpose(0, 2, 1))
+    sum_nosv = orb_ref_offs[-1]
+    u_hat_all = [
+        np.ascontiguousarray(np.concatenate([p[k] for p in u_hat_parts], axis=0))
+        for k in range(nkpts)
+    ]
+
+    def compute_mq_split(q, b_k):
+        nauxq = b_k.shape[3]
+        if nauxq == 0 or sum_nosv == 0 or npao_cell == 0:
+            return {}, {}
+        kikj = eris.kikj_by_q[q]
+        n_act = len(active_cells)
+        mq_re_by_r = {}
+        mq_im_by_r = {}
+        m_hat = np.empty((nkpts, sum_nosv, nauxq), dtype=np.complex128)
+        for r in active_r:
+            for ki, kj in kikj:
+                m_hat[kj] = lib.dot(u_hat_all[kj], b_k[ki, r])
+            mh_re = np.ascontiguousarray(m_hat.real).reshape(nkpts, -1)
+            mh_im = np.ascontiguousarray(m_hat.imag).reshape(nkpts, -1)
+            mq_re_by_r[r] = (
+                lib.dot(pf_act_re, mh_re) - lib.dot(pf_act_im, mh_im)
+            ).reshape(n_act, sum_nosv, nauxq)
+            mq_im_by_r[r] = (
+                lib.dot(pf_act_re, mh_im) + lib.dot(pf_act_im, mh_re)
+            ).reshape(n_act, sum_nosv, nauxq)
+        return mq_re_by_r, mq_im_by_r
+
+    def extract_lists(m_list, mq_re_by_r, mq_im_by_r):
+        re_list = []
+        im_list = []
+        for r, orb in m_list:
+            orb_ref = orb % npc
+            c_slot = cell_to_slot[orb // npc]
+            o0 = orb_ref_offs[orb_ref]
+            o1 = orb_ref_offs[orb_ref + 1]
+            re_list.append(mq_re_by_r[r][c_slot, o0:o1, :])
+            im_list.append(mq_im_by_r[r][c_slot, o0:o1, :])
+        return re_list, im_list
+
+    return compute_mq_split, extract_lists
+
+
 def _build_kdosv_eris_pao_direct(osv, eris, pao, near_list, with_K=True, with_J=True):
     """Stream q-blocks from ``eris`` to build PAO-basis kdOSV ERIs in O(N_k) memory."""
     nocc = osv.nocc
@@ -76,8 +150,9 @@ def _build_kdosv_eris_pao_direct(osv, eris, pao, near_list, with_K=True, with_J=
     J = {} if with_J else None
     K = {} if with_K else None
 
+    work_list, swap_map = pidx.split_canonical_pairs(near_list)
     needed_m = set()
-    for i, j in near_list:
+    for i, j in work_list:
         if not (0 <= i < nocc and 0 <= j < nocc):
             raise ValueError(f"near_list pair {(i, j)} outside nocc={nocc}")
         if i >= pidx.nlo_per_cell:
@@ -98,6 +173,55 @@ def _build_kdosv_eris_pao_direct(osv, eris, pao, near_list, with_K=True, with_J=
                 needed_m.add((i, j))
                 needed_m.add((j_ref, i_rel))
 
+    use_kspace_mq = hasattr(eris, "stream_pao_k") and (
+        nocc == 0 or not np.iscomplexobj(osv.u[0])
+    )
+    if use_kspace_mq and needed_m:
+        m_list = sorted(needed_m)
+        compute_mq_split, extract_lists = _make_kspace_mq_builder(
+            osv, pao, eris, needed_m
+        )
+        for _, q, q_phase, b_k in eris.stream_pao_k(pao):
+            if b_k.shape[3] == 0:
+                continue
+            mq_re_by_r, mq_im_by_r = compute_mq_split(q, b_k)
+            if not mq_re_by_r:
+                continue
+            re_list, im_list = extract_lists(m_list, mq_re_by_r, mq_im_by_r)
+            mq_re = dict(zip(m_list, re_list, strict=True))
+            mq_im = dict(zip(m_list, im_list, strict=True))
+            for i, j in work_list:
+                if i == j:
+                    ar, ai = mq_re[(i, i)], mq_im[(i, i)]
+                    kii = lib.dot(ar, ar.T) + lib.dot(ai, ai.T)
+                    if with_K:
+                        K[i, j] += kii
+                    if with_J:
+                        J[i, j] += kii
+                    continue
+                j_ref, j_cell = pidx.ref_cell(j)
+                pr = float(q_phase[j_cell].real)
+                pi = float(q_phase[j_cell].imag)
+                if with_K:
+                    ar, ai = mq_re[(i, i)], mq_im[(i, i)]
+                    br0, bi0 = mq_re[(j_ref, j_ref)], mq_im[(j_ref, j_ref)]
+                    br = pr * br0 - pi * bi0
+                    bi = pr * bi0 + pi * br0
+                    K[i, j] += lib.dot(ar, br.T) + lib.dot(ai, bi.T)
+                if with_J:
+                    i_rel = pidx.relative_lo(i, j_cell)
+                    ar0, ai0 = mq_re[(j_ref, i_rel)], mq_im[(j_ref, i_rel)]
+                    ar = pr * ar0 - pi * ai0
+                    ai = pr * ai0 + pi * ar0
+                    br, bi = mq_re[(i, j)], mq_im[(i, j)]
+                    J[i, j] += lib.dot(ar, br.T) + lib.dot(ai, bi.T)
+        for (i, j), swap in swap_map.items():
+            if with_K:
+                K[swap] = _transpose_block(K[i, j])
+            if with_J:
+                J[swap] = _transpose_block(J[i, j])
+        return K, J
+
     unique_orbs = {orb for _, orb in needed_m}
     dom_cl = {
         orb: divmod(pao.get_pao_idx(orb), npao_cell) for orb in unique_orbs
@@ -110,7 +234,7 @@ def _build_kdosv_eris_pao_direct(osv, eris, pao, near_list, with_K=True, with_J=
             u_ph = osv.u[orb] * q_phase[c_orb, None]
             m_q[(r, orb)] = lib.dot(u_ph.T, b_q[c_orb, r, l_orb, :])
 
-        for i, j in near_list:
+        for i, j in work_list:
             if i == j:
                 a = m_q[(i, i)]
                 kii = lib.dot(a.real, a.real.T) + lib.dot(a.imag, a.imag.T)
@@ -132,6 +256,11 @@ def _build_kdosv_eris_pao_direct(osv, eris, pao, near_list, with_K=True, with_J=
                 b = m_q[(i, j)]
                 J[i, j] += lib.dot(a.real, b.real.T) + lib.dot(a.imag, b.imag.T)
 
+    for (i, j), swap in swap_map.items():
+        if with_K:
+            K[swap] = _transpose_block(K[i, j])
+        if with_J:
+            J[swap] = _transpose_block(J[i, j])
     return K, J
 
 
@@ -148,6 +277,11 @@ def get_kdosv_eris_pao_projected(
 
     nocc = osv.nocc
     nosv = osv.nosv
+    pidx = getattr(pao, "pair_index", None)
+    if pidx is not None:
+        work_list, swap_map = pidx.split_canonical_pairs(near_list)
+    else:
+        work_list, swap_map = list(near_list), {}
     J = {} if with_J else None
     K = {} if with_K else None
     projector_cache = {}
@@ -168,7 +302,7 @@ def get_kdosv_eris_pao_projected(
         if orb_idx not in orb_list:
             orb_list.append(orb_idx)
 
-    for i, j in near_list:
+    for i, j in work_list:
         if not (0 <= i < nocc and 0 <= j < nocc):
             raise ValueError(f"near_list pair {(i, j)} outside nocc={nocc}")
         add_needed(i, i)
@@ -191,7 +325,7 @@ def get_kdosv_eris_pao_projected(
                 occ_idx, projector(orb_idx))
         return block_cache[block_key]
 
-    for i, j in near_list:
+    for i, j in work_list:
         iALR, iALI = project(i, i)
 
         if i == j:
@@ -214,14 +348,19 @@ def get_kdosv_eris_pao_projected(
             J[i, j] = np.empty((nosv[i], nosv[j]))
             zdotCNtoR(jALR, jALI, iBLR.T, iBLI.T, cR=J[i, j])
 
+    for (i, j), swap in swap_map.items():
+        if with_K:
+            K[swap] = _transpose_block(K[i, j])
+        if with_J:
+            J[swap] = _transpose_block(J[i, j])
     return K, J
 
 
 def _build_kpsv_eri_pao_direct(osv, eris, pao, pair_mask, thresh_psv_lindep, compress_diagpair):
-    """Stream q-blocks from ``eris`` to build the PSV-basis K blocks of every masked pair.
+    """Stream q-blocks from ``eris`` to build the PSV-basis K blocks of every canonical pair.
 
-    Returns the uncompressed diagonal pairs ``i``, the pair domains
-    ``(i, j, fac, epsv, wpsv)`` and ``kpsv_map[i, j]``.
+    Returns the uncompressed diagonal pairs ``i``, the canonical pair domains
+    ``(i, j, fac, epsv, wpsv)``, ``kpsv_map[i, j]``, and ``swap_partners``.
     """
     pidx = pao.pair_index
     nosv = osv.nosv
@@ -230,6 +369,11 @@ def _build_kpsv_eri_pao_direct(osv, eris, pao, pair_mask, thresh_psv_lindep, com
     psv_pairs = []
     kpsv_map = {}
     needed_m = set()
+    swap_partners = {}
+
+    use_kspace_mq = hasattr(eris, "stream_pao_k") and (
+        osv.nocc == 0 or not np.iscomplexobj(osv.u[0])
+    )
 
     for i in range(pidx.nlo_per_cell):
         for j in range(pidx.nlo):
@@ -243,6 +387,12 @@ def _build_kpsv_eri_pao_direct(osv, eris, pao, pair_mask, thresh_psv_lindep, com
                 )
                 needed_m.add((i, i))
                 continue
+
+            swap = pidx.swap_ref_pair(i, j)
+            if swap < (i, j) and pair_mask[swap]:
+                continue
+            if swap != (i, j) and pair_mask[swap]:
+                swap_partners[(i, j)] = swap
 
             s = np.eye(nosv[i] + nosv[j])
             s_ij = osv.S[max(i, j), min(i, j)]
@@ -275,9 +425,52 @@ def _build_kpsv_eri_pao_direct(osv, eris, pao, pair_mask, thresh_psv_lindep, com
                 needed_m.add((j_ref, i_rel))
 
     logger.new_logger(eris).info(
-        "PAO direct K blocks: %d PSV pairs, %d uncompressed diagonal pairs, est mem= %.2f MB",
+        "PAO direct K blocks: %d canonical PSV pairs, %d uncompressed diagonal pairs, est mem= %.2f MB",
         len(psv_pairs), len(diag_uncompressed),
         sum(block.nbytes for block in kpsv_map.values()) / 1024**2)
+
+    if use_kspace_mq and needed_m:
+        m_list = sorted(needed_m)
+        compute_mq_split, extract_lists = _make_kspace_mq_builder(
+            osv, pao, eris, needed_m
+        )
+        for _, q, q_phase, b_k in eris.stream_pao_k(pao):
+            if b_k.shape[3] == 0:
+                continue
+            mq_re_by_r, mq_im_by_r = compute_mq_split(q, b_k)
+            if not mq_re_by_r:
+                continue
+            re_list, im_list = extract_lists(m_list, mq_re_by_r, mq_im_by_r)
+            mq_re = dict(zip(m_list, re_list, strict=True))
+            mq_im = dict(zip(m_list, im_list, strict=True))
+
+            for i in diag_uncompressed:
+                ar, ai = mq_re[(i, i)], mq_im[(i, i)]
+                kpsv_map[(i, i)] += lib.dot(ar, ar.T) + lib.dot(ai, ai.T)
+
+            for i, j, _, _, wpsv in psv_pairs:
+                ni = nosv[i]
+                wi_t = wpsv[:ni].T
+                wj_t = wpsv[ni:].T
+                if i == j:
+                    ws_t = wi_t + wj_t
+                    ir = lib.dot(ws_t, mq_re[(i, i)])
+                    ii_ = lib.dot(ws_t, mq_im[(i, i)])
+                    kpsv_map[(i, j)] += lib.dot(ir, ir.T) + lib.dot(ii_, ii_.T)
+                else:
+                    j_ref, j_cell = pidx.ref_cell(j)
+                    i_rel = pidx.relative_lo(i, j_cell)
+                    ir = lib.dot(wi_t, mq_re[(i, i)]) + lib.dot(wj_t, mq_re[(i, j)])
+                    ii_ = lib.dot(wi_t, mq_im[(i, i)]) + lib.dot(wj_t, mq_im[(i, j)])
+                    jr0 = lib.dot(wi_t, mq_re[(j_ref, i_rel)]) + lib.dot(wj_t, mq_re[(j_ref, j_ref)])
+                    ji0 = lib.dot(wi_t, mq_im[(j_ref, i_rel)]) + lib.dot(wj_t, mq_im[(j_ref, j_ref)])
+                    pr = float(q_phase[j_cell].real)
+                    pi = float(q_phase[j_cell].imag)
+                    jr = pr * jr0 - pi * ji0
+                    ji = pr * ji0 + pi * jr0
+                    kpsv_map[(i, j)] += lib.dot(ir, jr.T) + lib.dot(ii_, ji.T)
+
+        return diag_uncompressed, psv_pairs, kpsv_map, swap_partners
 
     unique_orbs = {orb for _, orb in needed_m}
     dom_cl = {
@@ -323,7 +516,7 @@ def _build_kpsv_eri_pao_direct(osv, eris, pao, pair_mask, thresh_psv_lindep, com
                     + lib.dot(i_psv.imag, j_psv.imag.T)
                 )
 
-    return diag_uncompressed, psv_pairs, kpsv_map
+    return diag_uncompressed, psv_pairs, kpsv_map, swap_partners
 
 
 def get_kpsv_eri_pao_projected(
@@ -370,16 +563,23 @@ def get_kpsv_eri_pao_projected(
         return orbital_block_cache[block_key]
 
     if hasattr(eris, "stream_pao_q") and getattr(pao, "_use_toeplitz", False):
-        diag_uncompressed, psv_pairs, kpsv_map = _build_kpsv_eri_pao_direct(
-            osv, eris, pao, pair_mask, thresh_psv_lindep, compress_diagpair)
+        diag_uncompressed, psv_pairs, kpsv_map, swap_partners = (
+            _build_kpsv_eri_pao_direct(
+                osv, eris, pao, pair_mask, thresh_psv_lindep, compress_diagpair
+            )
+        )
 
         for i in diag_uncompressed:
             pairs.add_uncompressed_diagonal(i, kpsv_map.pop((i, i)))
 
         for i, j, fac, epsv, wpsv in psv_pairs:
-            pairs.finish_pair(i, j, fac, epsv, wpsv, kpsv_map.pop((i, j)))
+            pairs.finish_pair(
+                i, j, fac, epsv, wpsv, kpsv_map.pop((i, j)),
+                swap_partner=swap_partners.get((i, j)),
+            )
         return pairs.results()
 
+    pidx = getattr(pao, "pair_index", None) if pair_index is None else pair_index
     for j in range(nlo):
         j_proj = None
         j_batch = []
@@ -394,6 +594,14 @@ def get_kpsv_eri_pao_projected(
                 zdotCNtoR(iALR, iALI, iALR.T, iALI.T, cR=Kii)
                 pairs.add_uncompressed_diagonal(i, Kii)
                 continue
+
+            swap_partner = None
+            if pidx is not None:
+                swap = pidx.swap_ref_pair(i, j)
+                if swap < (i, j) and pair_mask[swap]:
+                    continue
+                if swap != (i, j) and pair_mask[swap]:
+                    swap_partner = swap
 
             s = np.eye(nosv[i] + nosv[j])
             s_ij = osv.S[max(i, j), min(i, j)]
@@ -418,7 +626,7 @@ def get_kpsv_eri_pao_projected(
             if j_proj is None:
                 j_proj = orbital_projector(j)
             upsv = lib.dot(orbital_projector(i), wpsv[:ni]) + lib.dot(j_proj, wpsv[ni:])
-            j_batch.append((i, fac, epsv, wpsv, upsv))
+            j_batch.append((i, fac, epsv, wpsv, upsv, swap_partner))
 
         if not j_batch:
             continue
@@ -426,13 +634,13 @@ def get_kpsv_eri_pao_projected(
         j_blocks = _get_projected_blk_batch(
             eris, j, [item[4] for item in j_batch])
 
-        for (i, fac, epsv, wpsv, upsv), (jBLR, jBLI) in zip(
-                j_batch, j_blocks):
+        for (i, fac, epsv, wpsv, upsv, swap_partner), (jBLR, jBLI) in zip(
+                j_batch, j_blocks, strict=True):
             iALR, iALI = eris.get_projected_blk(i, upsv)
             Kpsv = np.empty((iALR.shape[0], jBLR.shape[0]))
             zdotCNtoR(iALR, iALI, jBLR.T, jBLI.T, cR=Kpsv)
             del iALR, iALI, jBLR, jBLI, upsv
-            pairs.finish_pair(i, j, fac, epsv, wpsv, Kpsv)
+            pairs.finish_pair(i, j, fac, epsv, wpsv, Kpsv, swap_partner=swap_partner)
 
     return pairs.results()
 

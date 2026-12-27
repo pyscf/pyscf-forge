@@ -20,9 +20,17 @@
 #
 
 """Periodic local pair-natural-orbital and OSV MP2."""
-from .kpno import KPNOMP2
+from .kpno import KPNOMP2, OSV_THRESH_PRESETS, THRESH_PRESETS, set_thresholds
 from .kdosv import kdOSVMP2
 from .kpts2supcell import make_lo_kpipek
 from .kscdm import make_lo_kscdm
 
-__all__ = ['KPNOMP2', 'kdOSVMP2', 'make_lo_kpipek', 'make_lo_kscdm']
+__all__ = [
+    'KPNOMP2',
+    'kdOSVMP2',
+    'THRESH_PRESETS',
+    'OSV_THRESH_PRESETS',
+    'set_thresholds',
+    'make_lo_kpipek',
+    'make_lo_kscdm',
+]

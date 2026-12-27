@@ -24,8 +24,24 @@
 import numpy as np
 from pyscf import lib
 from pyscf.lib import logger
-from pyscf.ao2mo import _ao2mo
+from pyscf.pbc.df.df import _load3c
 from pyscf.pbc.lno.tools import K2SDF
+
+
+class _OpenOnceK2SDF(K2SDF):
+    def get_naoaux(self):
+        if self._naux is None:
+            with_df = self.with_df
+            kpts = self.kpts
+            nqpts = len(self.qpts)
+            naux = np.zeros(nqpts, dtype=int)
+            with _load3c(with_df._cderi, with_df._dataname) as getitem:
+                for q in range(nqpts):
+                    ki, kj = self.kikj_by_q[q][0]
+                    j3c = getitem(kpts[ki], kpts[kj])
+                    naux[q] = j3c.shape[0]
+            self._naux = naux
+        return self._naux
 
 
 def has_frozen_virtuals(mylpno):
@@ -40,13 +56,28 @@ def needs_supercell_virtuals(mylpno):
 
 
 def resolve_ao2mo_mode(mylpno):
-    """Resolve ``pbc_ao2mo_mode`` into one of ``'direct'``, ``'incore'``, or ``'outcore'``."""
+    """Resolve ``pbc_ao2mo_mode`` into an effective ERI execution mode.
+
+    When ``pbc_osv_mode='pao'`` and k-space PAOs apply
+    (``not needs_supercell_virtuals(mylpno)``):
+      - ``'auto'`` -> ``'pao_auto'`` (memory-budgeted single-pass B_k cache)
+      - ``'incore'`` -> ``'pao_incore'`` (force cached B_k in memory)
+      - ``'direct'`` -> ``'pao_direct'`` (force two-pass q-streaming, no cache)
+      - ``'outcore'`` -> ``'outcore'`` (HDF5 disk-backed supercell ovL)
+
+    Otherwise (``pbc_osv_mode='canonical'``, its legacy alias ``'refcell'``, or supercell virtuals required):
+      - ``'auto'`` / ``'incore'`` -> ``'incore'`` (with automatic outcore fallback)
+      - ``'outcore'`` -> ``'outcore'`` (HDF5 disk-backed supercell ovL)
+      - ``'direct'`` -> raises NotImplementedError
+    """
     mode = getattr(mylpno, 'pbc_ao2mo_mode', 'auto')
-    osv_mode = getattr(mylpno, 'pbc_osv_mode', 'refcell')
+    osv_mode = getattr(mylpno, 'pbc_osv_mode', 'canonical')
+    kspace_pao = osv_mode == 'pao' and not needs_supercell_virtuals(mylpno)
+
     if mode == 'auto':
-        if osv_mode == 'pao' and not needs_supercell_virtuals(mylpno):
-            return 'direct'
-        return 'incore'
+        return 'pao_auto' if kspace_pao else 'incore'
+    if mode == 'incore':
+        return 'pao_incore' if kspace_pao else 'incore'
     if mode == 'direct':
         if osv_mode != 'pao':
             raise NotImplementedError(
@@ -57,9 +88,9 @@ def resolve_ao2mo_mode(mylpno):
                 "pbc_ao2mo_mode='direct' does not support frozen virtual orbitals "
                 "or overridden mo_coeff and mo_energy"
             )
-        return 'direct'
-    if mode in ('incore', 'outcore'):
-        return mode
+        return 'pao_direct'
+    if mode == 'outcore':
+        return 'outcore'
     raise ValueError(
         f"unknown pbc_ao2mo_mode {mode!r}; choose 'auto', 'direct', 'incore', or 'outcore'"
     )
@@ -80,7 +111,12 @@ def get_eris(mylpno, vir_coeff=None):
     kmesh = mylpno.kmesh
     log.debug('Building PBC DF from K2SDF (mode=%s)', pbc_ao2mo_mode)
 
-    if pbc_ao2mo_mode == 'direct':
+    if pbc_ao2mo_mode in ('pao_auto', 'pao_incore', 'pao_direct'):
+        cache_bk = {
+            'pao_auto': 'auto',
+            'pao_incore': True,
+            'pao_direct': False,
+        }[pbc_ao2mo_mode]
         return _DFDIRECTERIS_PAO_PBC(
             with_df,
             lo_coeff,
@@ -88,6 +124,7 @@ def get_eris(mylpno, vir_coeff=None):
             nlo_per_cell=nlo_per_cell,
             kscf=kscf,
             kmesh=kmesh,
+            cache_bk=cache_bk,
             verbose=log.verbose,
             stdout=log.stdout,
         )
@@ -111,8 +148,8 @@ def get_eris(mylpno, vir_coeff=None):
     return eris
 
 
-class _DFDIRECTERIS_PAO_PBC(K2SDF):
-    """O(N_k)-memory streaming q-block periodic DF helper for PAO-basis local MP2."""
+class _DFDIRECTERIS_PAO_PBC(_OpenOnceK2SDF):
+    """PAO-native q-block periodic DF helper with budgeted or forced B_k caching."""
 
     def __init__(
         self,
@@ -122,20 +159,28 @@ class _DFDIRECTERIS_PAO_PBC(K2SDF):
         nlo_per_cell,
         kscf,
         kmesh=None,
+        cache_bk='auto',
         verbose=None,
         stdout=None,
     ):
         K2SDF.__init__(self, with_df, kmesh=kmesh)
+        if cache_bk not in ('auto', True, False):
+            raise ValueError(
+                f"unknown cache_bk {cache_bk!r}; choose 'auto', True, or False"
+            )
         self.occ_coeff = occ_coeff
         self.max_memory = max_memory
         self.verbose = verbose
         self.stdout = stdout
-        self._mode = 'direct'
+        self._cache_bk = cache_bk
+        self._mode = {True: 'incore', False: 'direct', 'auto': 'auto'}[cache_bk]
         self._nlo_per_cell = int(nlo_per_cell)
         self._kscf = kscf
         self.ovLR = None
         self.ovLI = None
         self._k_occ_ref = self.s2k_mo_coeff(occ_coeff[:, :self._nlo_per_cell])
+        self._pao_k_cache = None
+        self._pao_k_cache_pk = None
 
     @property
     def nocc(self):
@@ -143,13 +188,114 @@ class _DFDIRECTERIS_PAO_PBC(K2SDF):
 
     def close(self):
         self._k_occ_ref = None
+        self._pao_k_cache = None
+        self._pao_k_cache_pk = None
 
     def get_occ_blk(self, i0, i1):
         raise RuntimeError(
-            "These integrals were built with pbc_ao2mo_mode='direct', which streams PAO "
-            "blocks and stores no occupied-virtual tensor, so they cannot be used with "
-            "pbc_osv_mode='refcell'. Build them with pbc_ao2mo_mode='incore' or 'outcore'."
+            f"These integrals were built for PAO-native mode (pbc_ao2mo_mode={self._mode!r}) "
+            "and store no occupied-virtual tensor, so they cannot be used with "
+            "pbc_osv_mode='canonical'. Build them with pbc_osv_mode='canonical' or "
+            "pbc_ao2mo_mode='outcore'."
         )
+
+    def stream_pao_k(self, pao):
+        """Yield ``(qi, q, q_phase, B_k)`` for each IBZ momentum transfer ``q``.
+
+        ``B_k`` has shape ``(nkpts, nlo_per_cell, npao_cell, nauxq)`` and is
+        cached in memory across passes when its total footprint fits within
+        ``max_memory``, falling back to O(N_k)-memory streaming otherwise.
+        """
+        if not getattr(pao, '_use_toeplitz', False) or pao.p_k_norm is None:
+            raise RuntimeError(
+                'stream_pao_k requires a k-space block-Toeplitz PeriodicPAO'
+            )
+        p_k_norm = pao.p_k_norm
+        if self._pao_k_cache is not None and self._pao_k_cache_pk is p_k_norm:
+            yield from self._pao_k_cache
+            return
+
+        if self._k_occ_ref is None:
+            self._k_occ_ref = self.s2k_mo_coeff(
+                self.occ_coeff[:, :self._nlo_per_cell]
+            )
+        npc = self._nlo_per_cell
+        nkpts = len(self.kpts)
+        nao = self.cell.nao_nr()
+        npao_cell = pao.npao_cell
+        k_occ_ref_h = [
+            np.ascontiguousarray(self._k_occ_ref[k].conj().T)
+            for k in range(nkpts)
+        ]
+        naux_by_q = self.naux_by_q
+        phase_0_conj = self.phase[:, 0].conj()
+
+        total_naux = int(sum(int(naux_by_q[q]) for q in self.ibz2bz))
+        cache_mb = nkpts * npc * npao_cell * total_naux * 16 / 1024**2
+        mem_avail = max(self.max_memory - lib.current_memory()[0], 0.0)
+        budget_mb = min(0.4 * self.max_memory, 0.5 * mem_avail)
+        log = logger.new_logger(self)
+        if self._cache_bk is True:
+            should_cache = True
+            log.info(
+                'PAO B_k cache: %.1f MB (forced incore); caching single DF pass',
+                cache_mb,
+            )
+        elif self._cache_bk is False:
+            should_cache = False
+            log.info(
+                'PAO B_k cache: disabled (direct mode); using two-pass O(N_k) streaming',
+            )
+        else:
+            should_cache = cache_mb <= budget_mb
+            if should_cache:
+                log.info(
+                    'PAO B_k cache: %.1f MB <= %.1f MB budget; caching single DF pass',
+                    cache_mb, budget_mb,
+                )
+            else:
+                log.info(
+                    'PAO B_k cache: %.1f MB > %.1f MB budget; using two-pass O(N_k) streaming',
+                    cache_mb, budget_mb,
+                )
+        cache_entries = [] if should_cache else None
+
+        with_df = self.with_df
+        kpts = self.kpts
+        with _load3c(with_df._cderi, with_df._dataname) as getitem:
+            for qi, q in enumerate(self.ibz2bz):
+                nauxq = int(naux_by_q[q])
+                w = float(self.qpts_ibz_weights[qi])
+                q_phase = nkpts * self.phase[:, q] * phase_0_conj
+                if npao_cell == 0 or nauxq == 0:
+                    entry = (
+                        qi,
+                        int(q),
+                        q_phase,
+                        np.zeros((nkpts, npc, npao_cell, nauxq), dtype=np.complex128),
+                    )
+                    if cache_entries is not None:
+                        cache_entries.append(entry)
+                    yield entry
+                    continue
+                b_k = np.empty((nkpts, npc, npao_cell, nauxq), dtype=np.complex128)
+                for ki, kj in self.kikj_by_q[q]:
+                    lpq_ao = np.asarray(getitem(kpts[ki], kpts[kj])[:nauxq], order='C')
+                    if lpq_ao[0].size != nao**2:
+                        lpq_ao = lib.unpack_tril(lpq_ao).astype(np.complex128)
+                    tmp = np.matmul(k_occ_ref_h[ki], lpq_ao.reshape(nauxq, nao, nao))
+                    lpq = lib.dot(
+                        tmp.reshape(nauxq * npc, nao), p_k_norm[kj]
+                    ).reshape(nauxq, npc, npao_cell)
+                    b_k[ki] = (w * lpq).transpose(1, 2, 0)
+                entry = (qi, int(q), q_phase, b_k)
+                if cache_entries is not None:
+                    cache_entries.append(entry)
+                yield entry
+
+        if cache_entries is not None:
+            self._pao_k_cache = cache_entries
+            self._pao_k_cache_pk = p_k_norm
 
     def stream_pao_q(self, pao):
         """Yield ``(qi, q, q_phase, B_q)`` one IBZ momentum transfer ``q`` at a time.
@@ -162,51 +308,24 @@ class _DFDIRECTERIS_PAO_PBC(K2SDF):
             raise RuntimeError(
                 'stream_pao_q requires a k-space block-Toeplitz PeriodicPAO'
             )
-        if self._k_occ_ref is None:
-            self._k_occ_ref = self.s2k_mo_coeff(
-                self.occ_coeff[:, :self._nlo_per_cell]
-            )
-        npc = self._nlo_per_cell
         nkpts = len(self.kpts)
-        nao = self.cell.nao_nr()
+        npc = self._nlo_per_cell
         npao_cell = pao.npao_cell
-        p_k_norm = pao.p_k_norm
-        k_occ_ref = self._k_occ_ref
-        naux_by_q = self.naux_by_q
         phase_conj = np.ascontiguousarray(self.phase.conj())
-        phase_0_conj = self.phase[:, 0].conj()
-        tao = []
-
-        for qi, q in enumerate(self.ibz2bz):
-            nauxq = int(naux_by_q[q])
-            w = float(self.qpts_ibz_weights[qi])
-            q_phase = nkpts * self.phase[:, q] * phase_0_conj
+        for qi, q, q_phase, b_k in self.stream_pao_k(pao):
+            nauxq = b_k.shape[3]
             if npao_cell == 0 or nauxq == 0:
-                yield qi, int(q), q_phase, np.zeros(
+                yield qi, q, q_phase, np.zeros(
                     (nkpts, npc, npao_cell, nauxq), dtype=np.complex128
                 )
                 continue
-            b_k = np.zeros((nkpts, npc, npao_cell, nauxq), dtype=np.complex128)
-            for (ki, kj), lpq_ao in self.loop(q):
-                if lpq_ao[0].size != nao**2:
-                    lpq_ao = lib.unpack_tril(lpq_ao).astype(np.complex128)
-                mo = np.asarray(
-                    np.hstack((k_occ_ref[ki], p_k_norm[kj])), order='F'
-                )
-                lpq = _ao2mo.r_e2(
-                    lpq_ao, mo, (0, npc, npc, npc + npao_cell), tao, None
-                )
-                b_k[ki] = (
-                    w * lpq.reshape(nauxq, npc, npao_cell)
-                ).transpose(1, 2, 0)
             b_q = lib.dot(
                 phase_conj, b_k.reshape(nkpts, -1)
             ).reshape(nkpts, npc, npao_cell, nauxq)
-            del b_k
-            yield qi, int(q), q_phase, b_q
+            yield qi, q, q_phase, b_q
 
 
-class _DFINCOREERIS_PBC(K2SDF):
+class _DFINCOREERIS_PBC(_OpenOnceK2SDF):
     def __init__(
         self,
         with_df,
@@ -394,29 +513,34 @@ class _DFINCOREERIS_PBC(K2SDF):
         self._ovL_k_R = np.zeros((nkpts, npc, nvir_k, Naux))
         self._ovL_k_I = np.zeros((nkpts, npc, nvir_k, Naux))
 
-        tao = []
-        ao_loc = None
+        k_occ_ref_h = [
+            np.ascontiguousarray(k_occ_ref[k].conj().T)
+            for k in range(nkpts)
+        ]
+        with_df = self.with_df
+        kpts = self.kpts
+        with _load3c(with_df._cderi, with_df._dataname) as getitem:
+            for qi, q in enumerate(self.ibz2bz):
+                nauxq = naux_by_q[q]
+                w = self.qpts_ibz_weights[qi]
+                b0_q = naux * qi
+                for ki, kj in self.kikj_by_q[q]:
+                    Lpq_ao = np.asarray(getitem(kpts[ki], kpts[kj])[:nauxq], order='C')
+                    if Lpq_ao[0].size != nao**2:
+                        Lpq_ao = lib.unpack_tril(Lpq_ao).astype(COMPLEX)
+                    nvir_kj = k_can_vir[kj].shape[1]
+                    tmp = np.matmul(k_occ_ref_h[ki], Lpq_ao.reshape(nauxq, nao, nao))
+                    Lpq = lib.dot(
+                        tmp.reshape(nauxq * npc, nao), k_can_vir[kj]
+                    ).reshape(nauxq, npc, nvir_kj)
+                    LpqR = (w * Lpq.real).transpose(1, 2, 0)
+                    LpqI = (w * Lpq.imag).transpose(1, 2, 0)
+                    Lpq_ao = tmp = Lpq = None
 
-        for qi, q in enumerate(self.ibz2bz):
-            nauxq = naux_by_q[q]
-            w = self.qpts_ibz_weights[qi]
-            b0_q = naux * qi
-            for (ki, kj), Lpq_ao in self.loop(q):
-                if Lpq_ao[0].size != nao**2:
-                    Lpq_ao = lib.unpack_tril(Lpq_ao).astype(COMPLEX)
-                mo = np.asarray(np.hstack((k_occ_ref[ki], k_can_vir[kj])), order='F')
-                nvir_kj = k_can_vir[kj].shape[1]
-                ijslice = (0, npc, npc, npc + nvir_kj)
-                Lpq = _ao2mo.r_e2(Lpq_ao, mo, ijslice, tao, ao_loc)
-                Lpq = Lpq.reshape(nauxq, npc, nvir_kj)
-                LpqR = (w * Lpq.real).transpose(1, 2, 0)
-                LpqI = (w * Lpq.imag).transpose(1, 2, 0)
-                Lpq_ao = Lpq = None
-
-                self._ovL_k_R[ki][:, :nvir_kj, b0_q : b0_q + nauxq] += LpqR
-                self._ovL_k_I[ki][:, :nvir_kj, b0_q : b0_q + nauxq] += LpqI
-                LpqR = LpqI = None
-            cput1 = log.timer('kspace ao2mo for qidx %d/%d' % (qi + 1, nqpts), *cput1)
+                    self._ovL_k_R[ki][:, :nvir_kj, b0_q : b0_q + nauxq] += LpqR
+                    self._ovL_k_I[ki][:, :nvir_kj, b0_q : b0_q + nauxq] += LpqI
+                    LpqR = LpqI = None
+                cput1 = log.timer('kspace ao2mo for qidx %d/%d' % (qi + 1, nqpts), *cput1)
 
         return cput1
 
@@ -443,6 +567,8 @@ class _DFINCOREERIS_PBC(K2SDF):
         pfR_all = pf.real
         pfI_all = pf.imag
 
+        U_k_RT = [np.ascontiguousarray(U.real.T) for U in self._U_k]
+        U_k_IT = [np.ascontiguousarray(U.imag.T) for U in self._U_k]
         for qi in range(nqpts):
             b0, nauxq = self._qi_ranges[qi]
             for j_ref in range(npc):
@@ -450,12 +576,11 @@ class _DFINCOREERIS_PBC(K2SDF):
                 tI = np.empty((nkpts, nvir, nauxq))
                 for ki in range(nkpts):
                     kj = self._kj_for_ki_qi[ki][qi]
-                    U_kj = self._U_k[kj]
-                    nvir_kj = U_kj.shape[0]
+                    UR = U_k_RT[kj]
+                    UI = U_k_IT[kj]
+                    nvir_kj = UR.shape[1]
                     ovkR = self._ovL_k_R[ki][j_ref, :nvir_kj, b0 : b0 + nauxq]
                     ovkI = self._ovL_k_I[ki][j_ref, :nvir_kj, b0 : b0 + nauxq]
-                    UR = U_kj.real.T
-                    UI = U_kj.imag.T
                     tR[ki] = lib.dot(UR, ovkR) - lib.dot(UI, ovkI)
                     tI[ki] = lib.dot(UI, ovkR) + lib.dot(UR, ovkI)
 

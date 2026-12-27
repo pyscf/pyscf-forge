@@ -48,7 +48,7 @@ from pyscf.lib import logger
 from pyscf.pbc.lpno.kappa import check_kappa, kappa_amp_factor, kappa_g
 
 
-def build_symmetric_dp_plans(mp, pair_domain, foo_mask):
+def build_symmetric_dp_plans(mp, pair_domain, foo_mask, canonical_only=False):
     """Build packed overlap plans for the exact symmetric projected operator D_P.
 
     Every strong pair ``(i, j)``, including diagonal pairs ``i == j``, couples
@@ -67,9 +67,25 @@ def build_symmetric_dp_plans(mp, pair_domain, foo_mask):
     strong_pairs = list(pair_domain.loop_strong_pairs())
     strong_set = set(strong_pairs)
 
+    if canonical_only and not np.iscomplexobj(foo):
+        target_pairs, swap_map = pair_index.split_canonical_pairs(strong_pairs)
+    else:
+        target_pairs, swap_map = strong_pairs, {}
+    swap_to_canon = {swap: canon for canon, swap in swap_map.items()}
+    sqrt_mult = {p: (np.sqrt(2.0) if p in swap_map else 1.0) for p in target_pairs}
+
+    def _resolve_entry(tgt_pair, t2key, f):
+        canon = swap_to_canon.get(t2key)
+        if canon is not None:
+            src_key, src_trans = canon, True
+        else:
+            src_key, src_trans = t2key, False
+        f_eff = f * (sqrt_mult[tgt_pair] / sqrt_mult[src_key]) if swap_map else f
+        return src_key, src_trans, f_eff
+
     k_lists = pair_domain.precompute_k_lists(foo_mask)
     meta = {}
-    for i, j in strong_pairs:
+    for i, j in target_pairs:
         k_list = k_lists.get((i, j))
         if k_list is None:
             k_list = pair_domain.loop_k(i, j, foo_mask)
@@ -102,10 +118,16 @@ def build_symmetric_dp_plans(mp, pair_domain, foo_mask):
         ko, lo = orb
         ko_rel = pair_index.relative_lo(ko, x_cell)
         lo_rel = pair_index.relative_lo(lo, x_cell)
-        key = (x_ref, ko_rel, lo_rel)
+        p, q = t2key
+        swap = pair_index.swap_ref_pair(p, q)
+        if swap != (p, q) and swap < (p, q) and swap[1] in w_all[swap[0]]:
+            key = (x_ref, lo_rel, ko_rel)
+            p, q = swap
+            ko_rel, lo_rel = lo_rel, ko_rel
+        else:
+            key = (x_ref, ko_rel, lo_rel)
         val = h_cache.get(key)
         if val is None:
-            p, q = t2key
             w = w_all[p][q]
             wt = w[:nosv[p]]
             wb = w[nosv[p]:]
@@ -132,6 +154,7 @@ def build_symmetric_dp_plans(mp, pair_domain, foo_mask):
                 'K': k_mat,
                 'diag': diag,
                 't2_keys': [],
+                't2_trans': [],
             }
             continue
 
@@ -151,12 +174,14 @@ def build_symmetric_dp_plans(mp, pair_domain, foo_mask):
         if bt_size > max_bt_size:
             max_bt_size = bt_size
 
+        resolved = [_resolve_entry((i, j), t2key, f) for t2key, _, f in ent]
         plans[(i, j)] = {
             'K': k_mat,
             'diag': diag,
             'S_concat_T': s_concat_t,
-            't2_keys': [t2key for t2key, _, _ in ent],
-            'f_vals': np.asarray([f for _, _, f in ent], dtype=np.float64),
+            't2_keys': [k for k, _, _ in resolved],
+            't2_trans': [tr for _, tr, _ in resolved],
+            'f_vals': np.asarray([fv for _, _, fv in resolved], dtype=np.float64),
             'offs': offs,
         }
 
@@ -166,6 +191,8 @@ def build_symmetric_dp_plans(mp, pair_domain, foo_mask):
         if plan['t2_keys']:
             plan['bt_buf'] = bt_buf
 
+    if canonical_only:
+        return plans, target_pairs, swap_map, sqrt_mult
     return plans
 
 
@@ -176,20 +203,25 @@ def apply_dp(x, plans, strong_pairs):
         plan = plans[p]
         out = plan['diag'] * x[p]
         t2_keys = plan['t2_keys']
-        if t2_keys:
+        if t2_keys and out.size:
             offs = plan['offs']
             s_t = plan['S_concat_T']
             f_vals = plan['f_vals']
+            t2_trans = plan.get('t2_trans')
             n_pno = plan['K'].shape[0]
             total_k = int(offs[-1])
-            bt = plan['bt_buf'][:total_k * n_pno].reshape(total_k, n_pno)
-            for idx, key in enumerate(t2_keys):
-                a0 = int(offs[idx])
-                a1 = int(offs[idx + 1])
-                blk = bt[a0:a1]
-                np.matmul(x[key].T, s_t[a0:a1], out=blk)
-                blk *= f_vals[idx]
-            out = out - np.matmul(bt.T, s_t)
+            if total_k:
+                bt = plan['bt_buf'][:total_k * n_pno].reshape(total_k, n_pno)
+                for idx, key in enumerate(t2_keys):
+                    a0 = int(offs[idx])
+                    a1 = int(offs[idx + 1])
+                    if a0 == a1:
+                        continue
+                    blk = bt[a0:a1]
+                    x_src = x[key] if (t2_trans is not None and t2_trans[idx]) else x[key].T
+                    np.matmul(x_src, s_t[a0:a1], out=blk)
+                    blk *= f_vals[idx]
+                out = out - np.matmul(bt.T, s_t)
         y[p] = out
     return y
 
@@ -353,26 +385,37 @@ def solve_strong_pairs_kappa(mp, pair_domain, kappa, with_t2=True,
         return {}, {}, ({} if with_t2 else None), True
 
     foo_mask = np.abs(mp.foo) > mp.thresh_foo
-    plans = build_symmetric_dp_plans(mp, pair_domain, foo_mask)
+    plans, canon_pairs, swap_map, sqrt_mult = build_symmetric_dp_plans(
+        mp, pair_domain, foo_mask, canonical_only=True
+    )
 
-    d_max = max(float(plans[p]['diag'].max()) for p in strong_pairs)
+    d_max = max(
+        (float(plans[p]['diag'].max()) for p in canon_pairs if plans[p]['diag'].size),
+        default=0.0,
+    )
     off_foo = np.abs(mp.foo) * foo_mask
     np.fill_diagonal(off_foo, 0.0)
     f_row_sum = float(np.max(np.sum(off_foo, axis=1)))
     lam_max_est = max(d_max + 2.0 * f_row_sum, 0.0)
 
-    k_plus = {p: 0.5 * (plans[p]['K'] + plans[p]['K'].T) for p in strong_pairs}
-    k_minus = {p: 0.5 * (plans[p]['K'] - plans[p]['K'].T) for p in strong_pairs}
+    k_plus = {
+        p: (0.5 * sqrt_mult[p]) * (plans[p]['K'] + plans[p]['K'].T)
+        for p in canon_pairs
+    }
+    k_minus = {
+        p: (0.5 * sqrt_mult[p]) * (plans[p]['K'] - plans[p]['K'].T)
+        for p in canon_pairs
+    }
 
     use_shift = (kappa * lam_max_est) > direct_cutoff
     shift_sigma = max(1.0 / kappa, 0.25) if use_shift else None
 
     yp, tp, conv_p, it_p = _lanczos_subspace(
-        k_plus, plans, strong_pairs, kappa, with_t2,
+        k_plus, plans, canon_pairs, kappa, with_t2,
         shift_sigma=shift_sigma, tol=tol, max_iter=max_iter,
     )
     ym, tm, conv_m, it_m = _lanczos_subspace(
-        k_minus, plans, strong_pairs, kappa, with_t2,
+        k_minus, plans, canon_pairs, kappa, with_t2,
         shift_sigma=shift_sigma, tol=tol, max_iter=max_iter,
     )
 
@@ -385,12 +428,12 @@ def solve_strong_pairs_kappa(mp, pair_domain, kappa, with_t2=True,
         )
         if not conv_p:
             yp, tp, conv_p, it_p = _lanczos_subspace(
-                k_plus, plans, strong_pairs, kappa, with_t2,
+                k_plus, plans, canon_pairs, kappa, with_t2,
                 shift_sigma=shift_sigma, tol=tol, max_iter=max_iter,
             )
         if not conv_m:
             ym, tm, conv_m, it_m = _lanczos_subspace(
-                k_minus, plans, strong_pairs, kappa, with_t2,
+                k_minus, plans, canon_pairs, kappa, with_t2,
                 shift_sigma=shift_sigma, tol=tol, max_iter=max_iter,
             )
 
@@ -411,15 +454,27 @@ def solve_strong_pairs_kappa(mp, pair_domain, kappa, with_t2=True,
     e_corr_os = {}
     e_corr_ss = {}
     t2 = {} if with_t2 else None
-    for i, j in strong_pairs:
+    for i, j in canon_pairs:
         fac = 1.0 if i == j else 2.0
-        yij = yp[i, j] + ym[i, j]
+        inv_sm = 1.0 / sqrt_mult[(i, j)]
+        yij = (yp[i, j] + ym[i, j]) * inv_sm
         kij = plans[i, j]['K']
-        ed = -float(np.sum(kij * yij)) * fac
-        ex = -float(np.sum(kij.T * yij)) * fac
+        if kij.size:
+            ed = -float(np.sum(kij * yij)) * fac
+            ex = -float(np.sum(kij.T * yij)) * fac
+        else:
+            ed = 0.0
+            ex = 0.0
         e_corr_os[i, j] = ed
         e_corr_ss[i, j] = ed - ex
         if with_t2:
-            t2[i, j] = tp[i, j] + tm[i, j]
+            tij = (tp[i, j] + tm[i, j]) * inv_sm
+            t2[i, j] = tij
+        swap = swap_map.get((i, j))
+        if swap is not None:
+            e_corr_os[swap] = ed
+            e_corr_ss[swap] = ed - ex
+            if with_t2:
+                t2[swap] = np.ascontiguousarray(tij.T)
 
     return e_corr_os, e_corr_ss, t2, converged
