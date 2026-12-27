@@ -30,6 +30,7 @@ from pyscf import gto, lib
 from pyscf.dft import libxc
 from pyscf.lib import logger
 from pyscf.pbc import dft, mp, scf
+from pyscf.pbc.df import mdf
 from pyscf.pbc.df.df import _load3c
 from pyscf.pbc.lib import kpts as libkpts
 from pyscf.pbc.lib.kpts_helper import gamma_point
@@ -257,8 +258,9 @@ class KRDH(lib.StreamObject):
     unless ``allow_small_gap`` is set, and never on a reference whose number of
     occupied orbitals differs between k-points. With kappa-MP2, the small-gap
     guard only stops on an inverted (negative) gap. The built-in PT2 backends
-    need occupations of 0 or 2; ``allow_fractional_occ`` only lets a callable
-    ``pt2_backend`` see other occupations.
+    need occupations of 0 or 2. With a callable ``pt2_backend``,
+    ``allow_fractional_occ`` turns off all of these checks, so the callable must
+    handle metallic and smeared references itself.
 
     PT2 needs a complete uniform k-mesh, shifted or not, with each k-point
     once. 'kmp2' accepts its k-points in any order. The local backends need the
@@ -274,7 +276,8 @@ class KRDH(lib.StreamObject):
     An object assigned to ``mf_s`` must be a converged KRHF or KRKS with the
     cell and k-points of this driver. A functional other than ``xc_scf`` is accepted with
     a warning. Its other settings, such as density fitting and ``exxdiv``, are
-    not checked.
+    not checked. If its density fitting only has the k = k' integrals, PT2 runs
+    on a copy with the full tensor, and the assigned object does not change.
 
     Args:
         cell : Cell
@@ -424,7 +427,7 @@ class KRDH(lib.StreamObject):
         self._mf_s = mf
         self._mf_s_settings = None if mf is None else self._reference_settings()
         self.e_scf = None if mf is None else mf.e_tot
-        self.mf_n = self.mmp = None
+        self.mf_n = self.mmp = self._full_df = None
         self.e_dfa = self.e_pt2 = self.e_disp = self.e_tot = None
         self.e_corr_os = self.e_corr_ss = None
         self.min_gap = self.min_direct_gap = None
@@ -624,7 +627,10 @@ class KRDH(lib.StreamObject):
             self._check_mf_s(self.mf_s)
 
     def check_reference(self):
-        """Return the indirect gap after checking that the reference is gapped and integer-occupied."""
+        """Return the indirect gap after checking that the reference is gapped and integer-occupied.
+
+        The checks are off for a callable ``pt2_backend`` with ``allow_fractional_occ``.
+        """
         self._ensure_reference()
         noccs, homos, lumos, direct_gaps = [], [], [], []
         for e, occ in zip(self.mf_s.mo_energy, self.mf_s.mo_occ):
@@ -644,15 +650,16 @@ class KRDH(lib.StreamObject):
         if self.min_direct_gap is not None:
             logger.info(self, 'min direct gap = %.6g Ha', self.min_direct_gap)
 
+        if callable(self.pt2_backend) and self.allow_fractional_occ:
+            return self.min_gap
         if has_fractional_occ(self.mf_s.mo_occ):
             if not callable(self.pt2_backend):
                 raise RuntimeError(
                     'KRDH reference has fractional occupations, and '
                     f'pt2_backend={self.pt2_backend!r} needs occupations of 0 or 2.')
-            if not self.allow_fractional_occ:
-                raise RuntimeError(
-                    'KRDH reference has fractional occupations. Set '
-                    'allow_fractional_occ=True to pass it to the callable pt2_backend.')
+            raise RuntimeError(
+                'KRDH reference has fractional occupations. Set '
+                'allow_fractional_occ=True to pass it to the callable pt2_backend.')
         if len(set(noccs)) > 1:
             raise RuntimeError(
                 'KRDH reference has a different number of occupied orbitals per k-point '
@@ -664,24 +671,41 @@ class KRDH(lib.StreamObject):
                 'Set allow_small_gap=True to run KMP2 anyway.')
         return self.min_gap
 
-    def _ensure_offdiagonal_df(self):
-        """Build (L|k k') for all k-point pairs if the SCF only built the k = k' Coulomb blocks.
+    def _offdiagonal_df(self):
+        """Return a DF object with (L|k k') for all k-point pairs.
 
         PySCF skips the exchange integrals for non-hybrid functionals, but PT2 and a
-        hybrid ``xc_nscf`` need them. A prebuilt full tensor is kept, and so is the only
-        block of a single k-point, which serves both. A new tensor goes to a new temporary
-        file because RSGDF cannot rebuild into a file it has already written.
+        hybrid ``xc_nscf`` need them. If ``mf_s.with_df`` is marked as Coulomb-only, the
+        result is a copy, so an object from the caller and its ``_cderi_to_save`` file do
+        not change. The copy reuses a prebuilt full tensor, and also the only block of a
+        single k-point, which serves both. Otherwise it builds a new tensor in a temporary
+        file. The copy is kept until ``mf_s`` or its ``with_df`` is replaced.
         """
-        with_df = self.mf_s.with_df
-        if not getattr(with_df, '_j_only', False):
-            return
-        if len(with_df.kpts) == 1 or _has_offdiagonal_df(with_df):
+        source = self.mf_s.with_df
+        if not getattr(source, '_j_only', False):
+            return source
+        if self._full_df is not None and self._full_df[0] is source:
+            return self._full_df[1]
+        with_df = source.copy()
+        if len(source.kpts) == 1 or _has_offdiagonal_df(source):
             with_df._j_only = False
-            return
-        logger.info(self, 'Rebuilding DF integrals for all k-point pairs')
-        with_df.reset()
-        with_df._cderi_to_save = tempfile.NamedTemporaryFile(dir=lib.param.TMPDIR)
-        with_df.build(j_only=False)
+            with_df._rsh_df = {}
+        else:
+            logger.info(self, 'Building DF integrals for all k-point pairs')
+            with_df.reset()
+            with_df._cderi_to_save = tempfile.NamedTemporaryFile(dir=lib.param.TMPDIR)
+            with_df.build(j_only=False)
+        self._full_df = (source, with_df)
+        return with_df
+
+    def _pt2_reference(self):
+        """Return ``mf_s``, or a shallow copy of it if PT2 needs another DF object."""
+        with_df = self._offdiagonal_df()
+        if with_df is self.mf_s.with_df:
+            return self.mf_s
+        mf = self.mf_s.copy()
+        mf.with_df = with_df
+        return mf
 
     def energy_dfa(self, **kwargs):
         """Total DFA energy: the SCF energy, or xc_nscf evaluated on the SCF density."""
@@ -691,20 +715,18 @@ class KRDH(lib.StreamObject):
             self.mf_n = self.mf_s
             self.e_dfa = as_real(self.mf_s.e_tot, 'E_DFA')
             return self.e_dfa
-        if libxc.is_hybrid_xc(xc_nscf):
-            self._ensure_offdiagonal_df()
         self.mf_n = self._new_ks(xc_nscf)
         if hasattr(self.mf_n, 'grids'):
             if hasattr(self.mf_s, 'grids'):
                 self.mf_n.grids = self.mf_s.grids
             elif self.grids_level is not None:
                 self.mf_n.grids.level = self.grids_level
-        self.mf_n.with_df = self.mf_s.with_df
+        self.mf_n.with_df = (self._offdiagonal_df() if libxc.is_hybrid_xc(xc_nscf)
+                             else self.mf_s.with_df)
         self.e_dfa = as_real(self.mf_n.energy_tot(dm=self.mf_s.make_rdm1()), 'E_DFA')
         return self.e_dfa
 
-    def _build_lpno_lo(self, lpno, kmesh, frozen_per_kpt, lo_method, lo_builder, lo_coeff):
-        mf = self.mf_s
+    def _build_lpno_lo(self, mf, lpno, kmesh, frozen_per_kpt, lo_method, lo_builder, lo_coeff):
         if lo_coeff is not None:
             _check_lo_coeff(mf, kmesh, frozen_per_kpt, lo_coeff)
             return lo_coeff
@@ -724,15 +746,20 @@ class KRDH(lib.StreamObject):
 
     def _new_lpno_mp2(self):
         lpno, mp_cls, kmesh, frozen_per_kpt, adapter, options = self._prepare_lpno()
-        if getattr(self.mf_s.with_df, '_cderi', None) is None:
+        if isinstance(self.mf_s.with_df, mdf.MDF):
+            raise NotImplementedError(
+                f'pt2_backend={self.pt2_backend!r} does not support mixed density fitting (MDF), '
+                "whose plane-wave part it would leave out. Use a 'gdf' or 'rsdf' reference.")
+        mf = self._pt2_reference()
+        if getattr(mf.with_df, '_cderi', None) is None:
             raise NotImplementedError(
                 f"pt2_backend={self.pt2_backend!r} requires a density-fitted SCF reference "
                 "('gdf' or 'rsdf').")
-        lo_coeff = self._build_lpno_lo(lpno, kmesh, frozen_per_kpt, **adapter)
+        lo_coeff = self._build_lpno_lo(mf, lpno, kmesh, frozen_per_kpt, **adapter)
         kwargs = {'frozen': frozen_per_kpt * int(np.prod(kmesh)), 'kmesh': kmesh}
         if self.effective_kappa is not None:
             kwargs['kappa'] = self.effective_kappa
-        pt = self._inherit(mp_cls(self.mf_s, lo_coeff, **kwargs))
+        pt = self._inherit(mp_cls(mf, lo_coeff, **kwargs))
         for key, val in options.items():
             if not hasattr(pt, key):
                 raise _unknown_lpno_option(mp_cls, key)
@@ -743,12 +770,13 @@ class KRDH(lib.StreamObject):
     def _new_mp2(self):
         if self._uses_lpno():
             return self._new_lpno_mp2()
+        mf = self._pt2_reference()
         if callable(self.pt2_backend):
-            pt = self.pt2_backend(self.mf_s, self.frozen, self.effective_kappa)
+            pt = self.pt2_backend(mf, self.frozen, self.effective_kappa)
         elif self.effective_kappa is not None:
-            pt = KappaKMP2(self.mf_s, self.effective_kappa, frozen=self.frozen)
+            pt = KappaKMP2(mf, self.effective_kappa, frozen=self.frozen)
         else:
-            pt = configure_kmp2(mp.KMP2(closed_shell_kmf(self.mf_s, 'KMP2'), frozen=self.frozen))
+            pt = configure_kmp2(mp.KMP2(closed_shell_kmf(mf, 'KMP2'), frozen=self.frozen))
         return self._inherit(pt)
 
     def energy_pt2(self, **kwargs):
@@ -762,7 +790,6 @@ class KRDH(lib.StreamObject):
         self._check_pt2_options()
         self._ensure_reference(**kwargs)
         self.check_reference()
-        self._ensure_offdiagonal_df()
         self.mmp = self._new_mp2()
         self.mmp.kernel(with_t2=self.with_t2)
         if not getattr(self.mmp, 'converged', True):
