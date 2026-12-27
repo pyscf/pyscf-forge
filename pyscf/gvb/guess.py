@@ -15,9 +15,10 @@
 
 '''Initial orbital guesses for perfect-pairing GVB.
 
-The RHF-based scheme follows the active-virtual projection and
-transition-dipole pairing strategy of Wang et al., J. Chem. Theory Comput.
-2019, 15, 141-153.
+References:
+    Q. Wang, J. Zou, E. Xu, P. Pulay, and S. Li, "Automatic Construction of
+    the Initial Orbitals for Efficient Generalized Valence Bond Calculations
+    of Large Systems", J. Chem. Theory Comput. 15, 141-153 (2019).
 '''
 
 import numpy

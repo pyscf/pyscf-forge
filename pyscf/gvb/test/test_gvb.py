@@ -76,6 +76,27 @@ class KnownValues(unittest.TestCase):
                 theta, numpy.diag(h1), J, K, npair, nopen)[0]
             self.assertAlmostEqual(e_rdm, e_ci, 10)
 
+    def test_pair_by_pair_solver(self):
+        mol = gto.M(atom='H 0 0 0; H 0 0 1; H 0 0 2; H 0 0 3',
+                    basis='sto-3g', verbose=0)
+        mf = scf.RHF(mol).run()
+        mc = GVB(mf, npair=2, ci_solver='pair')
+        mc.verbose = 0
+        e = mc.kernel()
+        self.assertTrue(mc.converged)
+        self.assertAlmostEqual(e, -2.150756692612, 7)
+        self.assertAlmostEqual(numpy.linalg.norm(mc.ci[0]), 1.0, 10)
+        self.assertAlmostEqual(numpy.linalg.norm(mc.ci[1]), 1.0, 10)
+
+        mol = gto.M(atom='O 0 0 0; H 0 0 0.97', basis='sto-3g',
+                    spin=1, verbose=0)
+        mf = scf.ROHF(mol).run()
+        mc = GVB(mf, ncore=3, npair=1, nopen=1, ci_solver='pair')
+        mc.verbose = 0
+        e = mc.kernel()
+        self.assertTrue(mc.converged)
+        self.assertAlmostEqual(e, -74.362326245632, 7)
+
     def test_h2(self):
         mol = gto.M(atom='H 0 0 0; H 0 0 0.74', basis='cc-pvdz', verbose=0)
         mf = scf.RHF(mol).run()

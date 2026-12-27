@@ -13,9 +13,18 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-'''Perfect-pairing GVB wavefunction and pair-CI solver.'''
+'''Perfect-pairing GVB wavefunction and pair-CI solver.
+
+References:
+    F. W. Bobrowicz and W. A. Goddard III, "The Self-Consistent Field
+    Equations for Generalized Valence Bond and Open-Shell Restricted
+    Hartree-Fock Wave Functions", in Methods of Electronic Structure Theory,
+    Modern Theoretical Chemistry Vol. 3, ed. H. F. Schaefer III (Plenum Press,
+    New York, 1977), pp. 79-127.
+'''
 
 import numpy
+import scipy.linalg
 import scipy.optimize
 from pyscf import lib
 from pyscf.lib import logger
@@ -89,15 +98,25 @@ def _active_terms(theta, npair, nopen=0):
     return n, a, b, pi, unit
 
 
-def _energy_and_grad(theta, hdiag, J, K, npair, nopen=0):
-    n, a, b, pi, unit = _active_terms(theta, npair, nopen)
+def _energy_from_terms(n, a, b, pi, unit, hdiag, J, K):
     mask = (unit[:, None] != unit[None, :]).astype(float)
-
     energy = numpy.dot(n, hdiag)
     energy += numpy.sum(pi * K)
     energy += 0.5 * numpy.sum(mask * numpy.outer(n, n) * J)
     energy -= 0.5 * numpy.sum(
         mask * (numpy.outer(a, a) + numpy.outer(b, b)) * K)
+    return energy
+
+
+def _energy(theta, hdiag, J, K, npair, nopen=0):
+    n, a, b, pi, unit = _active_terms(theta, npair, nopen)
+    return _energy_from_terms(n, a, b, pi, unit, hdiag, J, K)
+
+
+def _energy_and_grad(theta, hdiag, J, K, npair, nopen=0):
+    n, a, b, pi, unit = _active_terms(theta, npair, nopen)
+    mask = (unit[:, None] != unit[None, :]).astype(float)
+    energy = _energy_from_terms(n, a, b, pi, unit, hdiag, J, K)
 
     c = numpy.cos(theta)
     s = numpy.sin(theta)
@@ -131,6 +150,54 @@ def _energy_and_grad(theta, hdiag, J, K, npair, nopen=0):
     return energy, grad
 
 
+def _solve_pair_by_pair(theta0, hdiag, J, K, npair, nopen, conv_tol,
+                        max_cycle):
+    '''GAMESS-style iterative pair-by-pair 2x2 CI optimization.'''
+    theta = numpy.clip(numpy.asarray(theta0, dtype=float).copy(),
+                       0.0, 0.5 * numpy.pi)
+    if npair == 0:
+        energy, grad = _energy_and_grad(
+            theta, hdiag, J, K, 0, nopen)
+        return theta, energy, grad, True
+
+    converged = False
+    for _ in range(max_cycle):
+        max_change = 0.0
+        for k in range(npair):
+            i = 2 * k
+            j = i + 1
+            old = theta[k]
+
+            # Diagonal entries are the energies with the pair fixed at
+            # (g_k^2) and (u_k^2), respectively.  The off-diagonal coupling
+            # is -K_ij in the convention |G_k> = c|g^2> - s|u^2>.
+            theta[k] = 0.0
+            e0 = _energy(theta, hdiag, J, K, npair, nopen)
+            theta[k] = 0.5 * numpy.pi
+            e1 = _energy(theta, hdiag, J, K, npair, nopen)
+
+            off = -0.5 * (K[i, j] + K[j, i])
+            pair_h = numpy.array([[e0, off], [off, e1]])
+            _, vecs = scipy.linalg.eigh(pair_h)
+            vec = vecs[:, 0]
+            if vec[0] < 0.0:
+                vec = -vec
+            new_theta = numpy.arctan2(vec[1], vec[0])
+            new_theta = numpy.clip(new_theta, 0.0, 0.5 * numpy.pi)
+
+            change = max(abs(numpy.cos(new_theta) - numpy.cos(old)),
+                         abs(numpy.sin(new_theta) - numpy.sin(old)))
+            max_change = max(max_change, change)
+            theta[k] = new_theta
+
+        if max_change < conv_tol:
+            converged = True
+            break
+
+    energy, grad = _energy_and_grad(theta, hdiag, J, K, npair, nopen)
+    return theta, energy, grad, converged
+
+
 class PairCISolver(lib.StreamObject):
     '''GVB-PP pair-CI solver in a fixed active-orbital basis.
 
@@ -139,7 +206,8 @@ class PairCISolver(lib.StreamObject):
         |G_k> = c_k |g_k^2> - s_k |u_k^2>,  c_k^2 + s_k^2 = 1,
 
     optionally multiplied by nopen high-spin singly occupied alpha orbitals.
-    The solver optimizes the pair angles with an analytic gradient.
+    The solver optimizes the pair angles with an analytic gradient (L-BFGS-B)
+    or a GAMESS-style iterative pair-by-pair 2x2 diagonalization.
 
     Args:
         mol : gto.Mole or None
@@ -173,15 +241,21 @@ class PairCISolver(lib.StreamObject):
         conv_tol : float
             Pair-CI energy and gradient convergence tolerance.
         max_cycle : int
-            Maximum L-BFGS-B iterations for the pair angles.
+            Maximum iterations for the pair-angle optimizer.
+        solver : str
+            Pair-CI optimization algorithm.  ``'lbfgs'`` uses bounded
+            L-BFGS-B with an analytic gradient.  ``'pair'`` uses a
+            GAMESS-style iterative pair-by-pair 2x2 diagonalization.
     '''
 
     conv_tol = 1e-8
     max_cycle = 100
+    solver = 'lbfgs'
 
     _keys = {
-        'conv_tol', 'max_cycle', 'mol', 'npair', 'nopen', 'ci', 'f',
-        'alpha_occ', 'beta_occ', 'pi', 'unit_id', 'e_active', 'converged',
+        'conv_tol', 'max_cycle', 'solver', 'mol', 'npair', 'nopen', 'ci',
+        'f', 'alpha_occ', 'beta_occ', 'pi', 'unit_id', 'e_active',
+        'converged',
     }
 
     def __init__(self, mol=None, npair=None, nopen=0):
@@ -195,6 +269,7 @@ class PairCISolver(lib.StreamObject):
         self.mol = mol
         self.npair = npair
         self.nopen = int(nopen)
+        self.solver = 'lbfgs'
         self.ci = None
         self.f = None
         self.alpha_occ = None
@@ -219,8 +294,8 @@ class PairCISolver(lib.StreamObject):
             return numpy.clip(theta, 0.0, 0.5 * numpy.pi)
         if self.ci is not None:
             return self._initial_theta(self.ci)
-        return numpy.full(
-            self.npair, numpy.arctan2(numpy.sqrt(0.1), numpy.sqrt(0.9)))
+        # GAMESS default CICOEF = (0.90, -0.20), normalized by CIEXPR.
+        return numpy.full(self.npair, numpy.arctan2(0.2, 0.9))
 
     def _set_theta(self, theta):
         n, a, b, pi, unit = _active_terms(theta, self.npair, self.nopen)
@@ -272,7 +347,11 @@ class PairCISolver(lib.StreamObject):
             theta = theta0
             energy, grad = _energy_and_grad(theta, hdiag, J, K, 0, self.nopen)
             self.converged = True
-        else:
+        elif self.solver == 'pair':
+            theta, energy, grad, self.converged = _solve_pair_by_pair(
+                theta0, hdiag, J, K, self.npair, self.nopen,
+                self.conv_tol, self.max_cycle)
+        elif self.solver == 'lbfgs':
             bounds = [(0.0, 0.5 * numpy.pi)] * self.npair
             res = scipy.optimize.minimize(
                 _energy_and_grad, theta0,
@@ -284,6 +363,8 @@ class PairCISolver(lib.StreamObject):
             energy = float(res.fun)
             grad = res.jac
             self.converged = bool(res.success)
+        else:
+            raise ValueError('Unknown pair-CI solver %r' % (self.solver,))
 
         self.e_active = float(energy)
         self.ci = numpy.column_stack((numpy.cos(theta), numpy.sin(theta)))

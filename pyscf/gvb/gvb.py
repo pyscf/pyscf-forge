@@ -13,7 +13,18 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-'''Generalized valence bond (perfect pairing) SCF.'''
+'''Generalized valence bond (perfect pairing) SCF.
+
+References:
+    F. W. Bobrowicz and W. A. Goddard III, "The Self-Consistent Field
+    Equations for Generalized Valence Bond and Open-Shell Restricted
+    Hartree-Fock Wave Functions", in Methods of Electronic Structure Theory,
+    Modern Theoretical Chemistry Vol. 3, ed. H. F. Schaefer III (Plenum Press,
+    New York, 1977), pp. 79-127.
+    G. Chaban, M. W. Schmidt, and M. S. Gordon, "Approximate second order
+    method for orbital optimization of SCF and MCSCF wavefunctions",
+    Theor. Chem. Acc. 97, 88-95 (1997).
+'''
 
 from functools import reduce
 import numpy
@@ -90,6 +101,10 @@ class GVB(lib.StreamObject):
         pair_method : str, default 'tdm'
             Pairing method for localized orbitals.  Currently only ``'tdm'``
             (transition-dipole assignment) is supported.
+        ci_solver : str, default 'lbfgs'
+            Pair-CI optimization algorithm.  ``'lbfgs'`` uses bounded
+            L-BFGS-B with an analytic gradient.  ``'pair'`` uses a
+            GAMESS-style iterative pair-by-pair 2x2 diagonalization.
 
     Attributes:
         ncore : int
@@ -131,6 +146,8 @@ class GVB(lib.StreamObject):
             occupation and pairing terms.
         with_df : DF object or None
             Density-fitting object used for J/K and active-space integrals.
+        ci_solver : str
+            Pair-CI solver selected for ``fcisolver.solver``.
         guess_info : dict or None
             Diagnostics for the selected initial guess.  Contains ``scheme``
             (``'rhf'``, ``'uno'``, ``'canonical'``, or ``'user'``),
@@ -180,12 +197,13 @@ class GVB(lib.StreamObject):
         'scale_restoration', 'small_rot_tol', 'with_df', 'max_memory',
         'verbose', 'stdout', 'callback', 'chkfile', 'fcisolver',
         'init_guess', 'localize', 'minimal_basis', 'pair_method',
-        'guess_info',
+        'ci_solver', 'guess_info',
     }
 
     def __init__(self, mf, npair=None, ncore=None, nopen=None,
                  mo_coeff=None, ci=None, init_guess='auto', localize='pm',
-                 minimal_basis='sto-6g', pair_method='tdm'):
+                 minimal_basis='sto-6g', pair_method='tdm',
+                 ci_solver='lbfgs'):
         if nopen is None:
             nopen = int(mf.mol.spin)
         nopen = int(nopen)
@@ -210,6 +228,7 @@ class GVB(lib.StreamObject):
         self.localize = localize
         self.minimal_basis = minimal_basis
         self.pair_method = pair_method
+        self.ci_solver = ci_solver
         self.guess_info = None
 
         nelec = self.mol.nelectron
@@ -329,6 +348,7 @@ class GVB(lib.StreamObject):
         self.fcisolver.verbose = self.verbose
         self.fcisolver.max_cycle = self.max_cycle_ci
         self.fcisolver.conv_tol = self.ci_conv_tol
+        self.fcisolver.solver = self.ci_solver
         self.fcisolver.ci = ci
 
         self.ci = ci
