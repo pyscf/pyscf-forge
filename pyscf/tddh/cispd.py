@@ -196,8 +196,7 @@ def _r_ue_os(D_s, B_ia, sI, Dden, omega, lambd, singlet):
 
 
 def _r_scs_cispd(mytd, CTss, CUss, CTos, CUos, lambd,
-                 dfobj=None, auxbasis_ri=None, max_memory=None,
-                 compute_ss=None):
+                 dfobj=None, auxbasis_ri=None, max_memory=None):
     mf = mytd._scf
     mol = mf.mol
     C, eo, ev, nocc, nvir = _get_r_orbitals(mf, mytd)
@@ -218,7 +217,7 @@ def _r_scs_cispd(mytd, CTss, CUss, CTos, CUos, lambd,
     singlet = getattr(mytd, 'singlet', True)
     if singlet is None:
         singlet = True
-    do_ss = (CTss != 0 and CUss != 0) if compute_ss is None else compute_ss
+    do_ss = (CTss != 0 and CUss != 0)
 
     D_ia = eo[:, None] - ev[None, :]
     bytes_per_state = naux * nocc * nvir * 8
@@ -363,8 +362,7 @@ def _u_ue_os(D_b, B_b, D_a, B_a, sI, Dden, omega, lambd):
 
 
 def _u_scs_cispd(mytd, CTss, CUss, CTos, CUos, lambd,
-                 dfobj=None, auxbasis_ri=None, max_memory=None,
-                 compute_ss=None):
+                 dfobj=None, auxbasis_ri=None, max_memory=None):
     mf = mytd._scf
     mol = mf.mol
     orb_a, orb_b = _get_u_orbitals(mf, mytd)
@@ -394,7 +392,7 @@ def _u_scs_cispd(mytd, CTss, CUss, CTos, CUos, lambd,
     X_a = np.asarray([xy[0][0] for xy in mytd.xy])
     X_b = np.asarray([xy[0][1] for xy in mytd.xy])
     omega = np.asarray(mytd.e, dtype=float)
-    do_ss = (CTss != 0 and CUss != 0) if compute_ss is None else compute_ss
+    do_ss = (CTss != 0 and CUss != 0)
 
     D_ia_a = eo_a[:, None] - ev_a[None, :]
     D_ia_b = eo_b[:, None] - ev_b[None, :]
@@ -571,25 +569,84 @@ def _u_scs_cispd(mytd, CTss, CUss, CTos, CUos, lambd,
 
 @timing
 def R_SCS_CISPD(mytd, CTss=0.3333, CUss=0.0, CTos=1.2, CUos=1.54,
-                lambd=0, output=0, dfobj=None, auxbasis_ri=None,
-                max_memory=None):
-    res = _r_scs_cispd(mytd, CTss, CUss, CTos, CUos, lambd,
-                       dfobj=dfobj, auxbasis_ri=auxbasis_ri,
-                       max_memory=max_memory,
-                       compute_ss=True if output != 0 else None)
-    if output == 0:
-        return res['e']
-    return res['Te_ss'], res['Ue_ss'], res['Te_os'], res['Ue_os']
+                lambd=0, dfobj=None, auxbasis_ri=None, max_memory=None):
+    return _r_scs_cispd(mytd, CTss, CUss, CTos, CUos, lambd,
+                        dfobj=dfobj, auxbasis_ri=auxbasis_ri,
+                        max_memory=max_memory)['e']
 
 
 @timing
 def U_SCS_CISPD(mytd, CTss=0.3333, CUss=0.0, CTos=1.2, CUos=1.54,
-                lambd=0, output=0, dfobj=None, auxbasis_ri=None,
-                max_memory=None):
-    res = _u_scs_cispd(mytd, CTss, CUss, CTos, CUos, lambd,
-                       dfobj=dfobj, auxbasis_ri=auxbasis_ri,
-                       max_memory=max_memory,
-                       compute_ss=True if output != 0 else None)
-    if output == 0:
-        return res['e']
-    return res['Te_ss'], res['Ue_ss'], res['Te_os'], res['Ue_os']
+                lambd=0, dfobj=None, auxbasis_ri=None, max_memory=None):
+    return _u_scs_cispd(mytd, CTss, CUss, CTos, CUos, lambd,
+                        dfobj=dfobj, auxbasis_ri=auxbasis_ri,
+                        max_memory=max_memory)['e']
+
+
+class CISpD(lib.StreamObject):
+    """Base class for SCS-CIS(D) corrections to a CIS/TDA calculation."""
+
+    def __init__(self, mytd, CTss=1.0, CUss=1.0, CTos=1.0, CUos=1.0,
+                 lambd=1, dfobj=None, auxbasis_ri=None, max_memory=None):
+        self._tda = mytd
+        mf = mytd._scf
+        self.mol = getattr(mytd, 'mol', mf.mol)
+        self._scf = mf
+        self.verbose = getattr(mytd, 'verbose', mf.verbose)
+        self.stdout = getattr(mytd, 'stdout', mf.stdout)
+        self.max_memory = (getattr(mytd, 'max_memory', mf.max_memory)
+                           if max_memory is None else max_memory)
+        self.chkfile = getattr(mytd, 'chkfile', mf.chkfile)
+        self.e_tda = mytd.e
+        self.xy = mytd.xy
+        self.converged = mytd.converged
+        self.e_Delta_pD = None
+        self.e = None
+        self.res = None
+        self.Te_ss = self.Ue_ss = self.Te_os = self.Ue_os = None
+        self.XE_ss = self.XI_ss = self.V3_ss = None
+        self.XE_os = self.XI_os = self.V3_os = None
+        self.dfobj = dfobj
+        self.auxbasis_ri = auxbasis_ri
+        self.cispdfactor = [CTss, CUss, CTos, CUos, lambd]
+
+    def _store_res(self, res):
+        self.res = res
+        self.e_Delta_pD = res['e']
+        self.Te_ss = res['Te_ss']
+        self.Ue_ss = res['Ue_ss']
+        self.Te_os = res['Te_os']
+        self.Ue_os = res['Ue_os']
+        self.XE_ss = res['XE_ss']
+        self.XI_ss = res['XI_ss']
+        self.V3_ss = res['V3_ss']
+        self.XE_os = res['XE_os']
+        self.XI_os = res['XI_os']
+        self.V3_os = res['V3_os']
+        self.e = self.e_tda + self.e_Delta_pD
+        return self.e
+
+
+class RCISpD(CISpD):
+    """Restricted SCS-CIS(D) correction for a CIS/TDA calculation."""
+
+    def kernel(self, CTss=None, CUss=None, CTos=None, CUos=None, lambd=None):
+        if CTss is None:
+            CTss = self.cispdfactor[0]
+        if CUss is None:
+            CUss = self.cispdfactor[1]
+        if CTos is None:
+            CTos = self.cispdfactor[2]
+        if CUos is None:
+            CUos = self.cispdfactor[3]
+        if lambd is None:
+            lambd = self.cispdfactor[4]
+        self.e_tda = self._tda.e
+        self.xy = self._tda.xy
+        self.converged = self._tda.converged
+        res = _r_scs_cispd(
+            self._tda, CTss, CUss, CTos, CUos, lambd,
+            dfobj=self.dfobj, auxbasis_ri=self.auxbasis_ri,
+            max_memory=self.max_memory)
+        return self._store_res(res)
+

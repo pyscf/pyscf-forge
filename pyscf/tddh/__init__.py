@@ -14,10 +14,13 @@
 # limitations under the License.
 #
 
-from . import cispd, rks, uks
-from .rks import RTDADH, RTDAxDH_from_TDA
-from .uks import UTDADH, UTDAxDH_from_TDA
+from pyscf.tddh import cispd, rks, ucispd, uks
+from pyscf.tddh.cispd import CISpD, RCISpD
+from pyscf.tddh.ucispd import UCISpD
+from pyscf.tddh.rks import RTDADH, RTDAxDH_from_TDA
+from pyscf.tddh.uks import UTDADH, UTDAxDH_from_TDA
 
 __all__ = [
+    'CISpD', 'RCISpD', 'UCISpD',
     'RTDADH', 'UTDADH', 'RTDAxDH_from_TDA', 'UTDAxDH_from_TDA',
 ]

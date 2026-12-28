@@ -40,8 +40,8 @@ from pyscf import lib
 from pyscf.dh.xccode import parse_xc_dh
 from pyscf.tdscf import uhf as td_uhf
 
-from .cispd import U_SCS_CISPD
-from .common import ensure_dh_ready, get_target_mf
+from pyscf.tddh.ucispd import UCISpD
+from pyscf.tddh.common import ensure_dh_ready, get_target_mf
 
 
 def _u_tda_xdh_hyb_target(mf, mytd, max_memory=None):
@@ -187,10 +187,11 @@ class UTDAxDH_from_TDA(td_uhf.TDA):
         target = get_target_mf(mf, self.xc_hyb)
         self.e_nscftda = _u_tda_xdh_hyb_target(
             target, self._tda, max_memory=self.max_memory)
-        self.e_Delta_pD = U_SCS_CISPD(
+        self._cis_d = UCISpD(
             self._tda, CTss=CTss, CUss=CUss, CTos=CTos, CUos=CUos,
             lambd=lambd, auxbasis_ri=self.auxbasis_ri,
-            max_memory=self.max_memory)
+            max_memory=self.max_memory).run()
+        self.e_Delta_pD = self._cis_d.e_Delta_pD
         self.e = self.e_nscftda + self.e_Delta_pD
         self._finalize()
         return self.e
@@ -277,10 +278,11 @@ class UTDADH(td_uhf.TDA):
         dfobj = getattr(mydh, 'df_ri', None)
         if self.auxbasis_ri is not None:
             dfobj = None
-        self.e_Delta_pD = U_SCS_CISPD(
+        self._cis_d = UCISpD(
             mytd, CTss=CTss, CUss=CUss, CTos=CTos, CUos=CUos,
             lambd=lambd, dfobj=dfobj, auxbasis_ri=self.auxbasis_ri,
-            max_memory=self.max_memory)
+            max_memory=self.max_memory).run()
+        self.e_Delta_pD = self._cis_d.e_Delta_pD
         self.e = self.e_nscftda + self.e_Delta_pD
         self._finalize()
         return self.e

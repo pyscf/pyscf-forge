@@ -141,6 +141,27 @@ class TestRTDDH(unittest.TestCase):
         ref = _R_REFS[("XYG3", True)]
         np.testing.assert_allclose(e, ref["e"], atol=1e-8, rtol=0)
 
+    def test_cispd_class(self):
+        mydh = DFDH(self.mol, xc="XYG3").run()
+        mytd = tddft.TDA(mydh.mf_s)
+        mytd.nstates = 3
+        mytd.singlet = True
+        mytd.kernel()
+        cis_d = tddh.RCISpD(mytd, CTss=0.3211, CUss=0.3211,
+                            CTos=0.3211, CUos=0.3211)
+        self.assertIsInstance(cis_d, tddh.CISpD)
+        e = cis_d.kernel()
+        td = tddh.RTDADH(mydh)
+        td.nstates = 3
+        td.kernel()
+        np.testing.assert_allclose(cis_d.e_Delta_pD, td.e_Delta_pD,
+                                   atol=1e-8, rtol=0)
+        np.testing.assert_allclose(e, cis_d.e_tda + cis_d.e_Delta_pD,
+                                   atol=1e-8, rtol=0)
+        self.assertEqual(cis_d.res['e'].shape, cis_d.e_Delta_pD.shape)
+        np.testing.assert_allclose(cis_d.Te_ss, cis_d.res['Te_ss'],
+                                   atol=1e-12, rtol=0)
+
 
 class TestUTDDH(unittest.TestCase):
 
@@ -187,6 +208,21 @@ class TestUTDDH(unittest.TestCase):
         e = td.kernel()
         ref = [0.414408451674, 0.483146655106, 0.515260169672]
         np.testing.assert_allclose(e, ref, atol=1e-8, rtol=0)
+
+    def test_cispd_class(self):
+        mydh = DFDH(self.mol, xc="XYG3").run()
+        mytd = tddft.TDA(mydh.mf_s)
+        mytd.nstates = 3
+        mytd.kernel()
+        cis_d = tddh.UCISpD(mytd, CTss=0.3211, CUss=0.3211,
+                            CTos=0.3211, CUos=0.3211)
+        self.assertIsInstance(cis_d, tddh.CISpD)
+        cis_d.kernel()
+        td = tddh.UTDADH(mydh)
+        td.nstates = 3
+        td.kernel()
+        np.testing.assert_allclose(cis_d.e_Delta_pD, td.e_Delta_pD,
+                                   atol=1e-8, rtol=0)
 
 
 if __name__ == "__main__":
