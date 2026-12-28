@@ -18,8 +18,8 @@ from pyscf import dft
 from pyscf.dh.xccode import xc_equal
 
 
-def get_target_mf(mf_s, xc):
-    """Return an SCF object for the non-SCF (target) functional.
+def get_nscf_mf(mf_s, xc):
+    """Return an SCF object for the non-SCF TDA functional.
 
     The returned object shares the converged orbitals and density-fitting
     object with ``mf_s``.  ``mf_s.xc`` is never modified.

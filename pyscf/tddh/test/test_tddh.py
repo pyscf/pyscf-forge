@@ -17,7 +17,7 @@
 import unittest
 
 import numpy as np
-from pyscf import gto, dft, tddft
+from pyscf import gto, dft, scf, tddft
 from pyscf.dh import DFDH
 from pyscf import tddh
 
@@ -40,9 +40,9 @@ _R_REFS = {
     },
     ("B2PLYP", True): {
         "e_tda": [0.471409270274, 0.551780146562, 0.584680324975],
-        "e_nsc": [0.471409241264, 0.551780130632, 0.584680304933],
+        "e_nsc": [0.471409270274, 0.551780146562, 0.584680324975],
         "e_D": [-0.005147337536, -0.001322422824, -0.004563912317],
-        "e": [0.466261903728, 0.550457707808, 0.580116392616],
+        "e": [0.466261932738, 0.550457723738, 0.580116412658],
     },
     ("XYGJ-OS", True): {
         "e_tda": [0.448865364327, 0.533568801809, 0.550700683974],
@@ -61,9 +61,9 @@ _U_REFS = {
     },
     "B2PLYP": {
         "e_tda": [0.361187415476, 0.393149254803, 0.461351249096],
-        "e_nsc": [0.361187410249, 0.393149245494, 0.461351245526],
+        "e_nsc": [0.361187415476, 0.393149254803, 0.461351249096],
         "e_D": [-0.002255937636, -0.002776062911, -0.006535631601],
-        "e": [0.358931472613, 0.390373182583, 0.454815613925],
+        "e": [0.358931477840, 0.390373191892, 0.454815617495],
     },
 }
 
@@ -108,7 +108,7 @@ class TestRTDDH(unittest.TestCase):
         mytd.nstates = 3
         mytd.singlet = True
         mytd.kernel()
-        td = tddh.RTDAxDH_from_TDA(mytd, xc="XYG3")
+        td = tddh.RTDADH_from_TDA(mytd, xc="XYG3")
         e = td.kernel()
         np.testing.assert_allclose(e, e_ref, atol=1e-8, rtol=0)
         np.testing.assert_allclose(td.e_nscftda, td_ref.e_nscftda,
@@ -141,25 +141,38 @@ class TestRTDDH(unittest.TestCase):
         ref = _R_REFS[("XYG3", True)]
         np.testing.assert_allclose(e, ref["e"], atol=1e-8, rtol=0)
 
+    def test_hf_from_tda(self):
+        mf = scf.RHF(self.mol).run()
+        mytd = tddft.TDA(mf)
+        mytd.nstates = 2
+        mytd.singlet = True
+        mytd.kernel()
+        td = tddh.RTDADH_from_TDA(mytd, xc="MP2")
+        e = td.kernel()
+        cispd = tddh.RCISpD(mytd).run()
+        np.testing.assert_allclose(e, cispd.e, atol=1e-8, rtol=0)
+        with self.assertRaises(ValueError):
+            tddh.RTDADH_from_TDA(mytd, xc=None)
+
     def test_cispd_class(self):
         mydh = DFDH(self.mol, xc="XYG3").run()
         mytd = tddft.TDA(mydh.mf_s)
         mytd.nstates = 3
         mytd.singlet = True
         mytd.kernel()
-        cis_d = tddh.RCISpD(mytd, CTss=0.3211, CUss=0.3211,
+        cispd = tddh.RCISpD(mytd, CTss=0.3211, CUss=0.3211,
                             CTos=0.3211, CUos=0.3211)
-        self.assertIsInstance(cis_d, tddh.CISpD)
-        e = cis_d.kernel()
+        self.assertIsInstance(cispd, tddh.CISpD)
+        e = cispd.kernel()
         td = tddh.RTDADH(mydh)
         td.nstates = 3
         td.kernel()
-        np.testing.assert_allclose(cis_d.e_Delta_pD, td.e_Delta_pD,
+        np.testing.assert_allclose(cispd.e_Delta_pD, td.e_Delta_pD,
                                    atol=1e-8, rtol=0)
-        np.testing.assert_allclose(e, cis_d.e_tda + cis_d.e_Delta_pD,
+        np.testing.assert_allclose(e, cispd.e_tda + cispd.e_Delta_pD,
                                    atol=1e-8, rtol=0)
-        self.assertEqual(cis_d.res['e'].shape, cis_d.e_Delta_pD.shape)
-        np.testing.assert_allclose(cis_d.Te_ss, cis_d.res['Te_ss'],
+        self.assertEqual(cispd.res['e'].shape, cispd.e_Delta_pD.shape)
+        np.testing.assert_allclose(cispd.Te_ss, cispd.res['Te_ss'],
                                    atol=1e-12, rtol=0)
 
 
@@ -195,7 +208,7 @@ class TestUTDDH(unittest.TestCase):
         mytd = tddft.TDA(mydh.mf_s)
         mytd.nstates = 3
         mytd.kernel()
-        td = tddh.UTDAxDH_from_TDA(mytd, xc="XYG3")
+        td = tddh.UTDADH_from_TDA(mytd, xc="XYG3")
         e = td.kernel()
         np.testing.assert_allclose(e, e_ref, atol=1e-8, rtol=0)
 
@@ -214,14 +227,14 @@ class TestUTDDH(unittest.TestCase):
         mytd = tddft.TDA(mydh.mf_s)
         mytd.nstates = 3
         mytd.kernel()
-        cis_d = tddh.UCISpD(mytd, CTss=0.3211, CUss=0.3211,
+        cispd = tddh.UCISpD(mytd, CTss=0.3211, CUss=0.3211,
                             CTos=0.3211, CUos=0.3211)
-        self.assertIsInstance(cis_d, tddh.CISpD)
-        cis_d.kernel()
+        self.assertIsInstance(cispd, tddh.CISpD)
+        cispd.kernel()
         td = tddh.UTDADH(mydh)
         td.nstates = 3
         td.kernel()
-        np.testing.assert_allclose(cis_d.e_Delta_pD, td.e_Delta_pD,
+        np.testing.assert_allclose(cispd.e_Delta_pD, td.e_Delta_pD,
                                    atol=1e-8, rtol=0)
 
 

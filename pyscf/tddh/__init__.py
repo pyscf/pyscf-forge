@@ -14,13 +14,17 @@
 # limitations under the License.
 #
 
-from pyscf.tddh import cispd, rks, ucispd, uks
+from pyscf.tddh import base, cispd, rks, ucispd, uks
+from pyscf.tddh.base import TDADHBase, TDADHFromTDABase
 from pyscf.tddh.cispd import CISpD, RCISpD
 from pyscf.tddh.ucispd import UCISpD
-from pyscf.tddh.rks import RTDADH, RTDAxDH_from_TDA
-from pyscf.tddh.uks import UTDADH, UTDAxDH_from_TDA
+from pyscf.tddh.rks import RTDADH, RTDADH_from_TDA, RTDAxDH_from_TDA
+from pyscf.tddh.uks import UTDADH, UTDADH_from_TDA, UTDAxDH_from_TDA
 
 __all__ = [
     'CISpD', 'RCISpD', 'UCISpD',
-    'RTDADH', 'UTDADH', 'RTDAxDH_from_TDA', 'UTDAxDH_from_TDA',
+    'TDADHBase', 'TDADHFromTDABase',
+    'RTDADH', 'UTDADH',
+    'RTDADH_from_TDA', 'UTDADH_from_TDA',
+    'RTDAxDH_from_TDA', 'UTDAxDH_from_TDA',
 ]

@@ -37,14 +37,14 @@ References
 import numpy as np
 
 from pyscf import lib
-from pyscf.dh.xccode import parse_xc_dh
 from pyscf.tdscf import uhf as td_uhf
 
+from pyscf.tddh.base import TDADHBase, TDADHFromTDABase
+from pyscf.tddh.common import get_nscf_mf
 from pyscf.tddh.ucispd import UCISpD
-from pyscf.tddh.common import ensure_dh_ready, get_target_mf
 
 
-def _u_tda_xdh_hyb_target(mf, mytd, max_memory=None):
+def _u_nscf_tda(mf, mytd, max_memory=None):
     maska, maskb = mytd.get_frozen_mask()
     mo_coeff_a = mf.mo_coeff[0][:, maska]
     mo_coeff_b = mf.mo_coeff[1][:, maskb]
@@ -92,8 +92,8 @@ def _u_tda_xdh_hyb_target(mf, mytd, max_memory=None):
 
 def u_tda_xdh_hyb(mf, mytd, xc=None, xdh=None, max_memory=None):
     if xc is not None:
-        mf = get_target_mf(mf, xc)
-    return _u_tda_xdh_hyb_target(mf, mytd, max_memory=max_memory)
+        mf = get_nscf_mf(mf, xc)
+    return _u_nscf_tda(mf, mytd, max_memory=max_memory)
 
 
 class UnonSCFTDA(td_uhf.TDA):
@@ -101,8 +101,8 @@ class UnonSCFTDA(td_uhf.TDA):
         mf = mytd._scf
         if xc is None:
             xc = mf.xc
-        target = get_target_mf(mf, xc)
-        super().__init__(target)
+        mf_nscf = get_nscf_mf(mf, xc)
+        super().__init__(mf_nscf)
         self._tda = mytd
         self._xc = xc
         self._xcdh = xcdh
@@ -114,175 +114,28 @@ class UnonSCFTDA(td_uhf.TDA):
         self.xy = mytd.xy
 
     def kernel(self):
-        self.e = _u_tda_xdh_hyb_target(self._scf, self._tda,
-                                       max_memory=self.max_memory)
+        self.e = _u_nscf_tda(self._scf, self._tda,
+                                 max_memory=self.max_memory)
         self._finalize()
         return self.e
 
 
-class UTDAxDH_from_TDA(td_uhf.TDA):
-    def __init__(self, mytd, xc=None, xc_hyb=None,
-                 CTss=None, CUss=None, CTos=None, CUos=None, lambd=1,
-                 auxbasis_ri=None):
-        self.__dict__.update(mytd.__dict__)
-        self._tda = mytd
-        self.e_tda = mytd.e
-        self.e_nscftda = None
-        self.e_Delta_pD = None
-        self.e = None
-        self.auxbasis_ri = auxbasis_ri
+class UTDADH_from_TDA(TDADHFromTDABase, td_uhf.TDA):
+    _tda_cls = td_uhf.TDA
+    _cispd_cls = UCISpD
 
-        mf = mytd._scf
-        if not hasattr(self, 'max_memory'):
-            self.max_memory = mf.max_memory
-        if xc is not None:
-            self.xc_dh = xc
-            xc_low, xc_n, c_os, c_ss = parse_xc_dh(xc)[0]
-            self.xc = xc_low
-            self.xc_n = xc_n
-            self.c_os = c_os
-            self.c_ss = c_ss
-            if xc_hyb is None:
-                xc_hyb = xc_n if xc_n is not None else xc_low
-            self.xc_hyb = xc_hyb
-            if CTss is None:
-                CTss = c_ss
-            if CUss is None:
-                CUss = c_ss
-            if CTos is None:
-                CTos = c_os
-            if CUos is None:
-                CUos = c_os
-        else:
-            self.xc_dh = None
-            self.xc = mf.xc
-            self.xc_n = None
-            self.c_os = None
-            self.c_ss = None
-            self.xc_hyb = xc_hyb if xc_hyb is not None else mf.xc
-            if CTss is None:
-                CTss = 1.0
-            if CUss is None:
-                CUss = 1.0
-            if CTos is None:
-                CTos = 1.0
-            if CUos is None:
-                CUos = 1.0
-        if lambd is None:
-            lambd = 1
-        self.cispdfactor = [CTss, CUss, CTos, CUos, lambd]
-
-    def kernel(self, CTss=None, CUss=None, CTos=None, CUos=None, lambd=None):
-        if CTss is None:
-            CTss = self.cispdfactor[0]
-        if CUss is None:
-            CUss = self.cispdfactor[1]
-        if CTos is None:
-            CTos = self.cispdfactor[2]
-        if CUos is None:
-            CUos = self.cispdfactor[3]
-        if lambd is None:
-            lambd = self.cispdfactor[4]
-        mf = self._tda._scf
-        target = get_target_mf(mf, self.xc_hyb)
-        self.e_nscftda = _u_tda_xdh_hyb_target(
-            target, self._tda, max_memory=self.max_memory)
-        self._cis_d = UCISpD(
-            self._tda, CTss=CTss, CUss=CUss, CTos=CTos, CUos=CUos,
-            lambd=lambd, auxbasis_ri=self.auxbasis_ri,
-            max_memory=self.max_memory).run()
-        self.e_Delta_pD = self._cis_d.e_Delta_pD
-        self.e = self.e_nscftda + self.e_Delta_pD
-        self._finalize()
-        return self.e
+    def _nscf_tda(self, mf_nscf, mytd):
+        return _u_nscf_tda(mf_nscf, mytd,
+                               max_memory=self.max_memory)
 
 
-class UTDADH(td_uhf.TDA):
-    def __init__(self, mydh, CTss=None, CUss=None, CTos=None, CUos=None,
-                 lambd=1, auxbasis_ri=None):
-        mf = mydh.mf_s
-        super().__init__(mf)
-        self._mydh = mydh
-        self._tda = None
-        self.e_tda = None
-        self.e_nscftda = None
-        self.e_Delta_pD = None
-        self.e = None
-        self.xy = None
-        self.converged = None
-        self.max_memory = mf.max_memory
-        self.chkfile = mf.chkfile
-        self.auxbasis_ri = auxbasis_ri
+UTDAxDH_from_TDA = UTDADH_from_TDA
 
-        self.xc_dh = getattr(mydh, 'xc_dh', None)
-        self.xc = mydh.xc
-        self.xc_n = getattr(mydh, 'xc_n', None)
-        self.c_os = getattr(mydh, 'c_os', None)
-        self.c_ss = getattr(mydh, 'c_ss', None)
-        self.xc_hyb = self.xc_n if self.xc_n is not None else self.xc
 
-        if CTss is None:
-            CTss = 0.0 if self.c_ss is None else self.c_ss
-        if CUss is None:
-            CUss = 0.0 if self.c_ss is None else self.c_ss
-        if CTos is None:
-            CTos = 0.0 if self.c_os is None else self.c_os
-        if CUos is None:
-            CUos = 0.0 if self.c_os is None else self.c_os
-        if lambd is None:
-            lambd = 1
-        self.cispdfactor = [CTss, CUss, CTos, CUos, lambd]
+class UTDADH(TDADHBase, td_uhf.TDA):
+    _tda_cls = td_uhf.TDA
+    _cispd_cls = UCISpD
 
-    def kernel(self, x0=None, nstates=None,
-               CTss=None, CUss=None, CTos=None, CUos=None, lambd=None):
-        mydh = ensure_dh_ready(self._mydh)
-        self._scf = mf = mydh.mf_s
-        self.mol = mydh.mol
-        self.max_memory = mf.max_memory
-        self.chkfile = mf.chkfile
-        if nstates is None:
-            nstates = self.nstates
-        else:
-            self.nstates = nstates
-        if CTss is None:
-            CTss = self.cispdfactor[0]
-        if CUss is None:
-            CUss = self.cispdfactor[1]
-        if CTos is None:
-            CTos = self.cispdfactor[2]
-        if CUos is None:
-            CUos = self.cispdfactor[3]
-        if lambd is None:
-            lambd = self.cispdfactor[4]
-
-        mytd = td_uhf.TDA(mf)
-        mytd.nstates = nstates
-        mytd.frozen = self.frozen
-        mytd.wfnsym = self.wfnsym
-        mytd.conv_tol = self.conv_tol
-        mytd.max_cycle = self.max_cycle
-        mytd.lindep = self.lindep
-        mytd.level_shift = self.level_shift
-        mytd.max_memory = self.max_memory
-        mytd.verbose = self.verbose
-        mytd.stdout = self.stdout
-        mytd.kernel(x0=x0, nstates=nstates)
-        self._tda = mytd
-        self.converged = mytd.converged
-        self.xy = mytd.xy
-        self.e_tda = mytd.e
-
-        target = get_target_mf(mf, self.xc_hyb)
-        self.e_nscftda = _u_tda_xdh_hyb_target(
-            target, mytd, max_memory=self.max_memory)
-        dfobj = getattr(mydh, 'df_ri', None)
-        if self.auxbasis_ri is not None:
-            dfobj = None
-        self._cis_d = UCISpD(
-            mytd, CTss=CTss, CUss=CUss, CTos=CTos, CUos=CUos,
-            lambd=lambd, dfobj=dfobj, auxbasis_ri=self.auxbasis_ri,
-            max_memory=self.max_memory).run()
-        self.e_Delta_pD = self._cis_d.e_Delta_pD
-        self.e = self.e_nscftda + self.e_Delta_pD
-        self._finalize()
-        return self.e
+    def _nscf_tda(self, mf_nscf, mytd):
+        return _u_nscf_tda(mf_nscf, mytd,
+                               max_memory=self.max_memory)

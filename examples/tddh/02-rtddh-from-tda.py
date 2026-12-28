@@ -56,7 +56,7 @@ mytd.nstates = 10
 mytd.singlet = True  # set False for triplet states
 mytd.kernel()
 
-mytd_dh = tddh.RTDAxDH_from_TDA(mytd, xc='XYG3')
+mytd_dh = tddh.RTDADH_from_TDA(mytd, xc='XYG3')
 mytd_dh.kernel()
 
 ### Print results

@@ -47,5 +47,5 @@ mytd.singlet = True
 mytd.kernel()
 
 ### CIS(D) correction
-cis_d = tddh.RCISpD(mytd).run()
-print("HF CIS(D) excitation energies (Ha):", cis_d.e)
+cispd = tddh.RCISpD(mytd).run()
+print("HF CIS(D) excitation energies (Ha):", cispd.e)
