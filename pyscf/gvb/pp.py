@@ -13,6 +13,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# Authors:
+#          Shirong Wang <srwang20@fudan.edu.cn>
+
 '''Perfect-pairing GVB wavefunction and pair-CI solver.
 
 References:
