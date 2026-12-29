@@ -555,8 +555,22 @@ class GVB(lib.StreamObject):
         fock_mo = reduce(numpy.dot, (mo.T, fock_ao, mo))
         return numpy.diag(fock_mo)
 
-    def kernel(self, mo_coeff=None, ci0=None, callback=None):
-        '''Run the GVB orbital and pair-CI optimization.
+    def mc1step(self, mo_coeff=None, ci0=None, callback=None):
+        '''One-step coupled orbital-CI GVB optimization.
+
+        Not implemented yet.  The current optimizer uses the two-step
+        alternating strategy exposed by :meth:`mc2step`.
+        '''
+        raise NotImplementedError(
+            'GVB mc1step (coupled orbital-CI optimization) is not implemented; '
+            'use mc2step()')
+
+    def mc2step(self, mo_coeff=None, ci0=None, callback=None):
+        '''Run the two-step GVB orbital and pair-CI optimization.
+
+        One exact orbital-rotation step is taken with fixed pair-CI
+        coefficients, followed by a full pair-CI solve, and the two steps are
+        alternated until convergence.
 
         Args:
             mo_coeff : ndarray or None
@@ -638,6 +652,15 @@ class GVB(lib.StreamObject):
         log.note('GVB energy = %.15g', self.e_tot)
         log.timer('GVB', *cput0)
         return self.e_tot
+
+    def kernel(self, mo_coeff=None, ci0=None, callback=None):
+        '''Run the GVB orbital and pair-CI optimization.
+
+        Currently delegates to :meth:`mc2step`.  Keeping ``kernel`` as a thin
+        entry point allows the default driver to change without affecting the
+        algorithm-specific two-step API.
+        '''
+        return self.mc2step(mo_coeff=mo_coeff, ci0=ci0, callback=callback)
 
     def _sort_pairs(self):
         # Put the more occupied natural orbital first in each pair.

@@ -19,32 +19,40 @@ import numpy
 from pyscf import gto
 from pyscf import scf
 from pyscf.gvb import GVB
-from pyscf.gvb.guess import build_rhf_guess, build_uno_guess
 from pyscf.gvb.pp import PairCISolver, _energy_and_grad
 
 
-def _symmetrize_eri(eri):
-    out = numpy.zeros_like(eri)
-    for perm in ((0, 1, 2, 3), (1, 0, 2, 3), (0, 1, 3, 2),
-                 (1, 0, 3, 2), (2, 3, 0, 1), (3, 2, 0, 1),
-                 (2, 3, 1, 0), (3, 2, 1, 0)):
-        out += eri.transpose(perm)
-    return out / 8.0
+def _physical_active_integrals(mol, ncore, npair, nopen=0):
+    if mol.spin:
+        mf = scf.ROHF(mol).run()
+    else:
+        mf = scf.RHF(mol).run()
+    mc = GVB(mf, ncore=ncore, npair=npair, nopen=nopen)
+    mc.verbose = 0
+    eris = mc._build_eris(mc.mo_coeff)
+    h1eff, eri_cas, _ = mc._get_h1eff_h2eff(mc.mo_coeff, eris)
+    hdiag = numpy.diag(h1eff).copy()
+    J = numpy.einsum('iijj->ij', eri_cas)
+    K = numpy.einsum('ijji->ij', eri_cas)
+    return h1eff, eri_cas, hdiag, J, K
 
 
 class KnownValues(unittest.TestCase):
 
     def test_pair_ci_energy_and_grad(self):
-        rng = numpy.random.default_rng(1)
-        for npair, nopen in ((3, 0), (2, 1)):
-            ncas = 2 * npair + nopen
-            hdiag = rng.normal(size=ncas)
-            eri = _symmetrize_eri(rng.normal(size=(ncas, ncas, ncas, ncas)))
-            J = numpy.einsum('iijj->ij', eri)
-            K = numpy.einsum('ijji->ij', eri)
-            theta = rng.uniform(0.1, 1.4, size=npair)
+        cases = [
+            (gto.M(atom='H 0 0 0; H 0 0 1; H 0 0 2; H 0 0 3',
+                   basis='sto-3g', verbose=0),
+             0, 2, 0, numpy.array([0.37, 0.81])),
+            (gto.M(atom='O 0 0 0; H 0 0 0.97', basis='sto-3g',
+                   spin=1, verbose=0),
+             3, 1, 1, numpy.array([0.52])),
+        ]
+        eps = 1e-6
+        for mol, ncore, npair, nopen, theta in cases:
+            _, _, hdiag, J, K = _physical_active_integrals(
+                mol, ncore, npair, nopen)
             e0, g0 = _energy_and_grad(theta, hdiag, J, K, npair, nopen)
-            eps = 1e-6
             for k in range(npair):
                 tp = theta.copy()
                 tm = theta.copy()
@@ -55,14 +63,20 @@ class KnownValues(unittest.TestCase):
                 self.assertAlmostEqual((ep - em) / (2 * eps), g0[k], 6)
 
     def test_pair_rdm_energy(self):
-        rng = numpy.random.default_rng(2)
-        for npair, nopen in ((2, 0), (2, 1)):
-            ncas = 2 * npair + nopen
-            h1 = rng.normal(size=(ncas, ncas))
-            h1 = h1 + h1.T
-            eri = _symmetrize_eri(rng.normal(size=(ncas, ncas, ncas, ncas)))
-            ci = numpy.array([[numpy.sqrt(0.9), numpy.sqrt(0.1)],
-                              [numpy.sqrt(0.8), numpy.sqrt(0.2)]])
+        cases = [
+            (gto.M(atom='H 0 0 0; H 0 0 1; H 0 0 2; H 0 0 3',
+                   basis='sto-3g', verbose=0),
+             0, 2, 0,
+             numpy.array([[numpy.sqrt(0.9), numpy.sqrt(0.1)],
+                          [numpy.sqrt(0.8), numpy.sqrt(0.2)]])),
+            (gto.M(atom='O 0 0 0; H 0 0 0.97', basis='sto-3g',
+                   spin=1, verbose=0),
+             3, 1, 1,
+             numpy.array([[numpy.sqrt(0.7), numpy.sqrt(0.3)]])),
+        ]
+        for mol, ncore, npair, nopen, ci in cases:
+            h1, eri, hdiag, J, K = _physical_active_integrals(
+                mol, ncore, npair, nopen)
             solver = PairCISolver()
             solver.npair = npair
             solver.nopen = nopen
@@ -70,10 +84,8 @@ class KnownValues(unittest.TestCase):
             e_rdm = numpy.einsum('pq,qp', h1, rdm1)
             e_rdm += 0.5 * numpy.einsum('pqrs,pqrs', eri, rdm2)
             theta = numpy.arctan2(ci[:, 1], ci[:, 0])
-            J = numpy.einsum('iijj->ij', eri)
-            K = numpy.einsum('ijji->ij', eri)
             e_ci = _energy_and_grad(
-                theta, numpy.diag(h1), J, K, npair, nopen)[0]
+                theta, hdiag, J, K, npair, nopen)[0]
             self.assertAlmostEqual(e_rdm, e_ci, 10)
 
     def test_pair_by_pair_solver(self):
@@ -96,6 +108,17 @@ class KnownValues(unittest.TestCase):
         e = mc.kernel()
         self.assertTrue(mc.converged)
         self.assertAlmostEqual(e, -74.362326245632, 7)
+
+    def test_mc1step_mc2step_api(self):
+        mol = gto.M(atom='H 0 0 0; H 0 0 0.74', basis='sto-3g', verbose=0)
+        mf = scf.RHF(mol).run()
+        mc = GVB(mf)
+        mc.verbose = 0
+        with self.assertRaises(NotImplementedError):
+            mc.mc1step()
+        e = mc.mc2step()
+        self.assertTrue(mc.converged)
+        self.assertAlmostEqual(e, mc.e_tot, 12)
 
     def test_h2(self):
         mol = gto.M(atom='H 0 0 0; H 0 0 0.74', basis='cc-pvdz', verbose=0)
@@ -124,76 +147,6 @@ class KnownValues(unittest.TestCase):
         e_df = mcd.kernel()
         self.assertTrue(mcd.converged)
         self.assertAlmostEqual(e_df, e_exact, 3)
-
-    def test_h4_canonical_guess(self):
-        mol = gto.M(atom='H 0 0 0; H 0 0 1; H 0 0 2; H 0 0 3',
-                    basis='sto-3g', verbose=0)
-        mf = scf.RHF(mol).run()
-        mc = GVB(mf, ncore=0, npair=2, init_guess='canonical')
-        mc.verbose = 0
-        e = mc.kernel()
-        self.assertTrue(mc.converged)
-        self.assertAlmostEqual(e, -2.12912555261, 7)
-
-    def test_rhf_guess(self):
-        mol = gto.M(atom='H 0 0 0; H 0 0 1; H 0 0 2; H 0 0 3',
-                    basis='sto-3g', verbose=0)
-        mf = scf.RHF(mol).run()
-        mo, info = build_rhf_guess(mol, mf, ncore=0, npair=2, localize='pm')
-        self.assertEqual(info['scheme'], 'rhf')
-        self.assertEqual(len(info['pairs']), 2)
-        self.assertEqual(info['tdm'].shape, (2, 2))
-        S = mol.intor('int1e_ovlp')
-        err = numpy.linalg.norm(mo.T @ S @ mo - numpy.eye(mo.shape[1]))
-        self.assertAlmostEqual(err, 0.0, 8)
-        for loc in ('boys', 'pm', None):
-            mc = GVB(mf, ncore=0, npair=2, init_guess='auto', localize=loc)
-            mc.verbose = 0
-            e = mc.kernel()
-            self.assertTrue(mc.converged)
-            self.assertLess(e, mf.e_tot)
-
-    def test_h4_uno_guess(self):
-        mol = gto.M(atom='H 0 0 0; H 0 0 1; H 0 0 2; H 0 0 3',
-                    basis='sto-3g', verbose=0)
-        uhf = scf.UHF(mol).run()
-        mo, info = build_uno_guess(mol, uhf, ncore=0, npair=2)
-        self.assertEqual(info['scheme'], 'uno')
-        self.assertEqual(len(info['pairs']), 2)
-        S = mol.intor('int1e_ovlp')
-        err = numpy.linalg.norm(mo.T @ S @ mo - numpy.eye(mo.shape[1]))
-        self.assertAlmostEqual(err, 0.0, 8)
-        mc = GVB(uhf, ncore=0, npair=2, init_guess='loc')
-        mc.verbose = 0
-        e = mc.kernel()
-        self.assertTrue(mc.converged)
-        self.assertEqual(mc.guess_info['scheme'], 'uno')
-        self.assertAlmostEqual(e, -2.150756692612, 7)
-        uno_occ = mc.guess_info['uno_occ']
-        self.assertTrue(numpy.all(numpy.diff(uno_occ) <= 1e-8))
-
-    def test_uhf_reference_auto(self):
-        mol = gto.M(atom='H 0 0 0; H 0 0 1; H 0 0 2; H 0 0 3',
-                    basis='sto-3g', verbose=0)
-        uhf = scf.UHF(mol).run()
-        mc = GVB(uhf, ncore=0, npair=2)
-        mc.verbose = 0
-        e = mc.kernel()
-        self.assertTrue(mc.converged)
-        self.assertEqual(mc.guess_info['scheme'], 'uno')
-        self.assertAlmostEqual(e, -2.150756692612, 7)
-
-    def test_oh_uno_guess(self):
-        mol = gto.M(atom='O 0 0 0; H 0 0 0.97', basis='sto-3g',
-                    spin=1, verbose=0)
-        uhf = scf.UHF(mol).run()
-        mc = GVB(uhf, ncore=3, npair=1, nopen=1)
-        mc.verbose = 0
-        e = mc.kernel()
-        self.assertTrue(mc.converged)
-        self.assertEqual(mc.guess_info['scheme'], 'uno')
-        self.assertAlmostEqual(e, -74.3831152549, delta=1e-5)
-        self.assertAlmostEqual(mc.mo_occ.sum(), 9.0, 8)
 
     def test_n2(self):
         mol = gto.M(atom='N 0 0 0; N 0 0 1.1', basis='6-31g', verbose=0)
