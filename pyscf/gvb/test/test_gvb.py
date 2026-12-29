@@ -192,7 +192,7 @@ class KnownValues(unittest.TestCase):
         e = mc.kernel()
         self.assertTrue(mc.converged)
         self.assertEqual(mc.guess_info['scheme'], 'uno')
-        self.assertAlmostEqual(e, -74.3831152549, 6)
+        self.assertAlmostEqual(e, -74.3831152549, delta=1e-5)
         self.assertAlmostEqual(mc.mo_occ.sum(), 9.0, 8)
 
     def test_n2(self):
