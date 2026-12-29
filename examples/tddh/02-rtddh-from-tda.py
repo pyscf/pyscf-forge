@@ -61,4 +61,3 @@ mytd_dh.kernel()
 
 ### Print results
 mytd_dh.analyze()
-mytd_dh.analyze(verbose=4)

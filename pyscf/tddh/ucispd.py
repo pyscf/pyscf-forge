@@ -26,15 +26,15 @@ class UCISpD(CISpD):
 
     def kernel(self, CTss=None, CUss=None, CTos=None, CUos=None, lambd=None):
         if CTss is None:
-            CTss = self.cispdfactor[0]
+            CTss = self.CTss
         if CUss is None:
-            CUss = self.cispdfactor[1]
+            CUss = self.CUss
         if CTos is None:
-            CTos = self.cispdfactor[2]
+            CTos = self.CTos
         if CUos is None:
-            CUos = self.cispdfactor[3]
+            CUos = self.CUos
         if lambd is None:
-            lambd = self.cispdfactor[4]
+            lambd = self.lambd
         self.e_tda = self._tda.e
         self.xy = self._tda.xy
         self.converged = self._tda.converged

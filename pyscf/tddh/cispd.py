@@ -45,14 +45,7 @@ from pyscf import df, lib
 from pyscf.dh.dhutil import available_memory, calc_batch_size, gen_batch, timing
 
 
-def _resolve_dfobj(mol, dfobj=None, auxbasis_ri=None):
-    if dfobj is None:
-        if auxbasis_ri is None:
-            auxbasis_ri = df.make_auxbasis(mol, mp2fit=True)
-        dfobj = df.DF(mol, auxbasis_ri)
-    return dfobj
-
-
+@timing
 def _get_cderi_blocks_multi(dfobj, specs, max_memory=2000):
     """Transform DF factors to the MO blocks (ia, ij, ab) for several spins.
 
@@ -195,13 +188,17 @@ def _r_ue_os(D_s, B_ia, sI, Dden, omega, lambd, singlet):
     return np.einsum("iajb->", u * u / (Dden + lambd * omega))
 
 
+@timing
 def _r_scs_cispd(mytd, CTss, CUss, CTos, CUos, lambd,
                  dfobj=None, auxbasis_ri=None, max_memory=None):
     mf = mytd._scf
     mol = mf.mol
     C, eo, ev, nocc, nvir = _get_r_orbitals(mf, mytd)
     nmo = nocc + nvir
-    dfobj = _resolve_dfobj(mol, dfobj, auxbasis_ri)
+    if dfobj is None:
+        if auxbasis_ri is None:
+            auxbasis_ri = df.make_auxbasis(mol, mp2fit=True)
+        dfobj = df.DF(mol, auxbasis_ri)
     if max_memory is None:
         max_memory = getattr(mf, 'max_memory', 2000)
     mem_avail = available_memory(max_memory)
@@ -361,6 +358,7 @@ def _u_ue_os(D_b, B_b, D_a, B_a, sI, Dden, omega, lambd):
     return np.einsum("iajb->", u * u / (Dden + lambd * omega))
 
 
+@timing
 def _u_scs_cispd(mytd, CTss, CUss, CTos, CUos, lambd,
                  dfobj=None, auxbasis_ri=None, max_memory=None):
     mf = mytd._scf
@@ -370,7 +368,10 @@ def _u_scs_cispd(mytd, CTss, CUss, CTos, CUos, lambd,
     C_b, eo_b, ev_b, nocc_b, nvir_b = orb_b
     nmo_a = nocc_a + nvir_a
     nmo_b = nocc_b + nvir_b
-    dfobj = _resolve_dfobj(mol, dfobj, auxbasis_ri)
+    if dfobj is None:
+        if auxbasis_ri is None:
+            auxbasis_ri = df.make_auxbasis(mol, mp2fit=True)
+        dfobj = df.DF(mol, auxbasis_ri)
     if max_memory is None:
         max_memory = getattr(mf, 'max_memory', 2000)
     mem_avail = available_memory(max_memory)
@@ -567,7 +568,6 @@ def _u_scs_cispd(mytd, CTss, CUss, CTos, CUos, lambd,
     }
 
 
-@timing
 def R_SCS_CISPD(mytd, CTss=0.3333, CUss=0.0, CTos=1.2, CUos=1.54,
                 lambd=0, dfobj=None, auxbasis_ri=None, max_memory=None):
     return _r_scs_cispd(mytd, CTss, CUss, CTos, CUos, lambd,
@@ -575,7 +575,6 @@ def R_SCS_CISPD(mytd, CTss=0.3333, CUss=0.0, CTos=1.2, CUos=1.54,
                         max_memory=max_memory)['e']
 
 
-@timing
 def U_SCS_CISPD(mytd, CTss=0.3333, CUss=0.0, CTos=1.2, CUos=1.54,
                 lambd=0, dfobj=None, auxbasis_ri=None, max_memory=None):
     return _u_scs_cispd(mytd, CTss, CUss, CTos, CUos, lambd,
@@ -608,7 +607,11 @@ class CISpD(lib.StreamObject):
         self.XE_os = self.XI_os = self.V3_os = None
         self.dfobj = dfobj
         self.auxbasis_ri = auxbasis_ri
-        self.cispdfactor = [CTss, CUss, CTos, CUos, lambd]
+        self.CTss = CTss
+        self.CUss = CUss
+        self.CTos = CTos
+        self.CUos = CUos
+        self.lambd = 1 if lambd is None else lambd
 
     def _store_res(self, res):
         self.res = res
@@ -632,15 +635,15 @@ class RCISpD(CISpD):
 
     def kernel(self, CTss=None, CUss=None, CTos=None, CUos=None, lambd=None):
         if CTss is None:
-            CTss = self.cispdfactor[0]
+            CTss = self.CTss
         if CUss is None:
-            CUss = self.cispdfactor[1]
+            CUss = self.CUss
         if CTos is None:
-            CTos = self.cispdfactor[2]
+            CTos = self.CTos
         if CUos is None:
-            CUos = self.cispdfactor[3]
+            CUos = self.CUos
         if lambd is None:
-            lambd = self.cispdfactor[4]
+            lambd = self.lambd
         self.e_tda = self._tda.e
         self.xy = self._tda.xy
         self.converged = self._tda.converged

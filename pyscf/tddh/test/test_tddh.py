@@ -98,6 +98,21 @@ class TestRTDDH(unittest.TestCase):
     def test_xygj_os_singlet(self):
         self._check("XYGJ-OS", True)
 
+    def test_wb2gp_plyp_orca(self):
+        mol = gto.M(atom='''
+O  0.000000000  0.000000000  0.000000000
+H  0.000000000  0.757000000  0.586000000
+H  0.000000000 -0.757000000  0.586000000
+''', basis="def2-svp", verbose=0)
+        mydh = DFDH(mol, xc="wB2GP-PLYP").run()
+        td = tddh.RTDADH(mydh)
+        td.nstates = 3
+        td.singlet = True
+        e = td.kernel()
+        # ORCA 6.1.1, TDA with DCORR, def2-SVP/def2-SVP/C
+        ref = [0.297081, 0.371462, 0.387644]
+        np.testing.assert_allclose(e, ref, atol=5e-4, rtol=0)
+
     def test_from_tda(self):
         mydh = DFDH(self.mol, xc="XYG3").run()
         td_ref = tddh.RTDADH(mydh)

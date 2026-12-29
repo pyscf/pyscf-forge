@@ -35,11 +35,6 @@ class TDADHBase:
     def _nscf_tda(self, mf_nscf, mytd):
         raise NotImplementedError
 
-    def _set_cispdfactor(self, CTss, CUss, CTos, CUos, lambd):
-        if lambd is None:
-            lambd = 1
-        self.cispdfactor = [CTss, CUss, CTos, CUos, lambd]
-
     def _init_xc_from_dh(self, mydh, CTss, CUss, CTos, CUos, lambd):
         self.xc_dh = getattr(mydh, 'xc_dh', None)
         self.xc = mydh.xc
@@ -55,7 +50,11 @@ class TDADHBase:
             CTos = 0.0 if self.c_os is None else self.c_os
         if CUos is None:
             CUos = 0.0 if self.c_os is None else self.c_os
-        self._set_cispdfactor(CTss, CUss, CTos, CUos, lambd)
+        self.CTss = CTss
+        self.CUss = CUss
+        self.CTos = CTos
+        self.CUos = CUos
+        self.lambd = 1 if lambd is None else lambd
 
     def _init_xc_from_xc(self, mytd, xc, xc_hyb,
                          CTss, CUss, CTos, CUos, lambd):
@@ -81,19 +80,23 @@ class TDADHBase:
             CTos = c_os
         if CUos is None:
             CUos = c_os
-        self._set_cispdfactor(CTss, CUss, CTos, CUos, lambd)
+        self.CTss = CTss
+        self.CUss = CUss
+        self.CTos = CTos
+        self.CUos = CUos
+        self.lambd = 1 if lambd is None else lambd
 
     def _parse_factors(self, CTss, CUss, CTos, CUos, lambd):
         if CTss is None:
-            CTss = self.cispdfactor[0]
+            CTss = self.CTss
         if CUss is None:
-            CUss = self.cispdfactor[1]
+            CUss = self.CUss
         if CTos is None:
-            CTos = self.cispdfactor[2]
+            CTos = self.CTos
         if CUos is None:
-            CUos = self.cispdfactor[3]
+            CUos = self.CUos
         if lambd is None:
-            lambd = self.cispdfactor[4]
+            lambd = self.lambd
         return CTss, CUss, CTos, CUos, lambd
 
     def _run_cispd(self, mytd, CTss, CUss, CTos, CUos, lambd, dfobj=None):

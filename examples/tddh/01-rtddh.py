@@ -51,21 +51,29 @@ mydh = DFDH(mol, xc='XYG3').run()
 ### so excited-state total energies can be formed as mydh.e_tot + mytd.e
 ### for adiabatic excitation calculations.
 mytd = tddh.RTDADH(mydh)
-mytd.nstates = 10
+mytd.nstates = 5
 mytd.singlet = True  # set False for triplet states
 mytd.kernel()
 
 mytd.analyze()
-mytd.analyze(verbose=4)
 
 ### bDH: B2PLYP
 mydh = DFDH(mol, xc='B2PLYP').run()
 
 ### From DH: mydh.e_tot + mytd.e gives excited-state total energies.
 mytd = tddh.RTDADH(mydh)
-mytd.nstates = 10
+mytd.nstates = 5
 mytd.singlet = True  # set False for triplet states
 mytd.kernel()
 
 mytd.analyze()
-mytd.analyze(verbose=4)
+
+### wB2GP-PLYP
+mydh = DFDH(mol, xc='wB2GP-PLYP').run()
+
+mytd = tddh.RTDADH(mydh)
+mytd.nstates = 5
+mytd.singlet = True
+mytd.kernel()
+
+mytd.analyze()
