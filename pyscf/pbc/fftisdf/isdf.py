@@ -196,6 +196,9 @@ class InterpolativeSeparableDensityFitting(FFTDF):
     call ``build`` before running SCF. The Coulomb matrix uses FFTDF. Exchange
     uses the interpolating points and supports ``exxdiv=None`` or ``'ewald'``.
     The Ewald correction is evaluated with analytical AO overlaps.
+
+    For the periodic FFTISDF formulation, see J. Yang et al.,
+    J. Chem. Phys. 164, 154104 (2026). https://doi.org/10.1063/5.0324215
     """
 
     tol = 1e-8
