@@ -1,6 +1,8 @@
 PySCF-Forge (unreleased)
 ------------------------------
 * New features
+  - FFT-based interpolative separable density fitting for periodic exchange and
+    integral transformations on k-point meshes (pyscf.pbc.fftisdf)
   - XP-PCM (eXtreme-Pressure Polarizable Continuum Model): Pauli repulsion and cavitation
     decorators for SCF, analytical pressures for SCF and post-HF methods, XPCav nuclear gradients
   - Localized active space methods: LASCI, LASSCF, LAS-PDFT; LASSCF nuclear gradients (of the
