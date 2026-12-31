@@ -80,6 +80,16 @@ class KnownValues(unittest.TestCase):
         fit.get_j(self.dm, hermi=0, omega=-.11)
         assert_allclose(fit.get_k(self.dm, hermi=0), k, atol=1e-14, rtol=0)
 
+    def test_ewald_equivalent_kpts(self):
+        for scaled in ([0., .22, 0.], [-.5, .17, .5]):
+            with self.subTest(scaled=scaled):
+                kpts = self.cell.get_abs_kpts([[k, 0, 0] for k in scaled])
+                fit = KISDF(self.cell, kpts)
+                ref = df.FFTDF(self.cell, kpts)
+                k = fit.get_k(self.dm, hermi=0, exxdiv='ewald')
+                expected = ref.get_jk(self.dm, hermi=0, with_j=False, exxdiv='ewald')[1]
+                assert_allclose(k, expected, atol=1e-5, rtol=0)
+
     def test_partitions(self):
         self.cell.a = [[4, 0, 0], [.7, 3, 0], [.4, .3, 3]]
         self.cell.build()

@@ -317,6 +317,9 @@ class KISDF(fft.FFTDF):
                 k = _exchange(x, xd, self._k[omega], self.kmesh if self.use_fft else None,
                               self._index, self.max_memory)
                 if exxdiv == 'ewald':
+                    if self.kmesh is None:
+                        # Include every k' with zero transfer modulo a reciprocal vector.
+                        d = np.einsum('kl,lij->kij', self._index == 0, d)
                     k += self._madelung[omega] * (self._overlap @ d @ self._overlap)
                 vk[i] = k[self._inverse]
 
