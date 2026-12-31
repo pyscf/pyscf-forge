@@ -18,11 +18,23 @@ import unittest
 import numpy
 from pyscf import gto
 from pyscf import scf
-from pyscf.gvb import GVB
+from pyscf.gvb import GVB, estimate_npair
 from pyscf.gvb.guess import build_rhf_guess, build_uno_guess
 
 
 class KnownValues(unittest.TestCase):
+
+    def test_estimate_npair(self):
+        h2 = gto.M(atom='H 0 0 0; H 0 0 0.74', basis='sto-3g', verbose=0)
+        self.assertEqual(estimate_npair(h2), 1)
+        h4 = gto.M(atom='H 0 0 0; H 0 0 1; H 0 0 2; H 0 0 3',
+                   basis='sto-3g', verbose=0)
+        self.assertEqual(estimate_npair(h4), 2)
+        n2 = gto.M(atom='N 0 0 0; N 0 0 1.1', basis='6-31g', verbose=0)
+        self.assertEqual(estimate_npair(n2), 3)
+        oh = gto.M(atom='O 0 0 0; H 0 0 0.97', basis='sto-3g',
+                   spin=1, verbose=0)
+        self.assertEqual(estimate_npair(oh), 1)
 
     def test_h4_canonical_guess(self):
         mol = gto.M(atom='H 0 0 0; H 0 0 1; H 0 0 2; H 0 0 3',

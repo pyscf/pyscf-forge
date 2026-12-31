@@ -30,9 +30,50 @@ from scipy.optimize import linear_sum_assignment
 
 from pyscf import gto
 from pyscf import scf
+from pyscf.data.elements import chemcore
 from pyscf.lib import logger
 from pyscf.lo.boys import Boys, dipole_integral
 from pyscf.lo.pipek import PipekMezey
+
+
+def estimate_npair(mol, ncore=None, nopen=None, minimal_basis='sto-6g'):
+    '''Estimate the number of GVB pairs from the minimal-basis rule.
+
+    Uses the rule of Wang et al. (J. Chem. Theory Comput. 2019, 15, 141):
+    the number of pairs is the smaller of the number of virtual orbitals in
+    a minimal basis and the number of valence doubly occupied orbitals.
+
+    Args:
+        mol : gto.Mole
+            Molecule object.
+        ncore : int or None
+            Number of chemical core orbitals excluded from the valence count.
+            Defaults to :func:`pyscf.data.elements.chemcore`.
+        nopen : int or None
+            Number of high-spin singly occupied orbitals.  Defaults to
+            ``mol.spin``.
+        minimal_basis : str, default 'sto-6g'
+            Minimal basis used to count virtual orbitals.
+
+    Returns:
+        int: estimated number of GVB pairs.
+    '''
+    if nopen is None:
+        nopen = int(mol.spin)
+    if ncore is None:
+        ncore = chemcore(mol)
+    nelec = mol.nelectron
+    if nelec < nopen or (nelec - nopen) % 2 != 0:
+        raise ValueError('Inconsistent electron count and nopen')
+    n_val_doubly_occ = (nelec - nopen) // 2 - ncore
+    if n_val_doubly_occ < 0:
+        raise ValueError('ncore exceeds the number of doubly occupied orbitals')
+    mol_min = mol.copy()
+    mol_min.basis = minimal_basis
+    mol_min.verbose = 0
+    mol_min.build()
+    n_min_vir = mol_min.nao_nr() - (nelec + nopen) // 2
+    return int(max(0, min(n_min_vir, n_val_doubly_occ)))
 
 
 def _reference_orbitals(mf):

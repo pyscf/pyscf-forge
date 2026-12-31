@@ -73,7 +73,9 @@ class GVB(lib.StreamObject):
             uses the UNO guess.
         npair : int, optional
             Number of GVB pairs.  If omitted, it is inferred from the electron
-            count together with ``ncore`` and ``nopen``.
+            count together with ``ncore`` and ``nopen``.  Use
+            :func:`pyscf.gvb.estimate_npair` to estimate it from the
+            minimal-basis rule.
         ncore : int, optional
             Number of inactive doubly occupied orbitals.  If omitted, it is
             inferred from the electron count and ``npair``.
@@ -666,7 +668,8 @@ class GVB(lib.StreamObject):
         return self.mc2step(mo_coeff=mo_coeff, ci0=ci0, callback=callback)
 
     def _sort_pairs(self):
-        # Put the more occupied natural orbital first in each pair.
+        # Put the more occupied natural orbital first in each pair, then
+        # sort pairs by decreasing first-NO coefficient (MOKIT convention).
         ci = self.ci.copy()
         mo = self.mo_coeff.copy()
         occ = self.mo_occ.copy() if self.mo_occ is not None else None
@@ -683,6 +686,23 @@ class GVB(lib.StreamObject):
                 if energy is not None:
                     energy[[i, j]] = energy[[j, i]]
                 changed = True
+
+        if self.npair > 1:
+            pair_order = numpy.argsort(-ci[:, 0], kind='stable')
+            if not numpy.array_equal(pair_order, numpy.arange(self.npair)):
+                sl = slice(self.ncore, self.ncore + 2 * self.npair)
+                ci = ci[pair_order]
+                mo[:, sl] = mo[:, sl].reshape(
+                    mo.shape[0], self.npair, 2)[:, pair_order, :].reshape(
+                        mo.shape[0], 2 * self.npair)
+                if occ is not None:
+                    occ[sl] = occ[sl].reshape(
+                        self.npair, 2)[pair_order, :].reshape(2 * self.npair)
+                if energy is not None:
+                    energy[sl] = energy[sl].reshape(
+                        self.npair, 2)[pair_order, :].reshape(2 * self.npair)
+                changed = True
+
         if changed:
             self.ci = ci
             self.mo_coeff = mo
