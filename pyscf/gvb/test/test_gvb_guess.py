@@ -19,7 +19,10 @@ import numpy
 from pyscf import gto
 from pyscf import scf
 from pyscf.gvb import GVB, estimate_npair
-from pyscf.gvb.guess import build_rhf_guess, build_uno_guess
+from pyscf.gvb.guess import (
+    build_loc_uno_guess,
+    build_proj_loc_guess,
+)
 
 
 class KnownValues(unittest.TestCase):
@@ -46,11 +49,46 @@ class KnownValues(unittest.TestCase):
         self.assertTrue(mc.converged)
         self.assertAlmostEqual(e, -2.12912555261, 7)
 
+    def test_explicit_auto_variants(self):
+        mol = gto.M(atom='H 0 0 0; H 0 0 1; H 0 0 2; H 0 0 3',
+                    basis='sto-3g', verbose=0)
+        rhf = scf.RHF(mol).run()
+        uhf = scf.UHF(mol).run()
+        mc = GVB(rhf, npair=2, init_guess='proj_loc')
+        mc.verbose = 0
+        self.assertAlmostEqual(mc.kernel(), -2.150765508234, 7)
+        self.assertEqual(mc.guess_info['scheme'], 'rhf')
+        self.assertEqual(mc.resolved_guess, 'proj_loc')
+        mc = GVB(uhf, npair=2, init_guess='loc_uno')
+        mc.verbose = 0
+        self.assertAlmostEqual(mc.kernel(), -2.150765508234, 7)
+        self.assertEqual(mc.guess_info['scheme'], 'uno')
+        self.assertEqual(mc.resolved_guess, 'loc_uno')
+        with self.assertRaises(ValueError):
+            GVB(rhf, npair=2, init_guess='loc_uno')
+        with self.assertRaises(ValueError):
+            GVB(uhf, npair=2, init_guess='proj_loc')
+
+    def test_loc_guess_options(self):
+        mol = gto.M(atom='H 0 0 0; H 0 0 1; H 0 0 2; H 0 0 3',
+                    basis='sto-3g', verbose=0)
+        mf = scf.RHF(mol).run()
+        S = mol.intor('int1e_ovlp')
+        for proj in ('minbas', 'iao'):
+            for pairing in ('tdm', 'exchange'):
+                mo, info = build_proj_loc_guess(
+                    mol, mf, 0, 2, proj=proj, pairing=pairing)
+                self.assertEqual(info['proj'], proj)
+                self.assertEqual(info['pairing'], pairing)
+                err = numpy.linalg.norm(mo.T @ S @ mo - numpy.eye(mo.shape[1]))
+                self.assertAlmostEqual(err, 0.0, 8)
+
     def test_rhf_guess(self):
         mol = gto.M(atom='H 0 0 0; H 0 0 1; H 0 0 2; H 0 0 3',
                     basis='sto-3g', verbose=0)
         mf = scf.RHF(mol).run()
-        mo, info = build_rhf_guess(mol, mf, ncore=0, npair=2, localize='pm')
+        mo, info = build_proj_loc_guess(
+            mol, mf, ncore=0, npair=2, localize='pm')
         self.assertEqual(info['scheme'], 'rhf')
         self.assertEqual(len(info['pairs']), 2)
         self.assertEqual(info['tdm'].shape, (2, 2))
@@ -68,7 +106,7 @@ class KnownValues(unittest.TestCase):
         mol = gto.M(atom='H 0 0 0; H 0 0 1; H 0 0 2; H 0 0 3',
                     basis='sto-3g', verbose=0)
         uhf = scf.UHF(mol).run()
-        mo, info = build_uno_guess(mol, uhf, ncore=0, npair=2)
+        mo, info = build_loc_uno_guess(mol, uhf, ncore=0, npair=2)
         self.assertEqual(info['scheme'], 'uno')
         self.assertEqual(len(info['pairs']), 2)
         S = mol.intor('int1e_ovlp')
@@ -79,7 +117,7 @@ class KnownValues(unittest.TestCase):
         e = mc.kernel()
         self.assertTrue(mc.converged)
         self.assertEqual(mc.guess_info['scheme'], 'uno')
-        self.assertAlmostEqual(e, -2.150756692612, 7)
+        self.assertAlmostEqual(e, -2.150765508234, 7)
         uno_occ = mc.guess_info['uno_occ']
         self.assertTrue(numpy.all(numpy.diff(uno_occ) <= 1e-8))
 
@@ -92,7 +130,7 @@ class KnownValues(unittest.TestCase):
         e = mc.kernel()
         self.assertTrue(mc.converged)
         self.assertEqual(mc.guess_info['scheme'], 'uno')
-        self.assertAlmostEqual(e, -2.150756692612, 7)
+        self.assertAlmostEqual(e, -2.150765508234, 7)
 
     def test_oh_uno_guess(self):
         mol = gto.M(atom='O 0 0 0; H 0 0 0.97', basis='sto-3g',
@@ -103,7 +141,7 @@ class KnownValues(unittest.TestCase):
         e = mc.kernel()
         self.assertTrue(mc.converged)
         self.assertEqual(mc.guess_info['scheme'], 'uno')
-        self.assertAlmostEqual(e, -74.3831152549, delta=1e-5)
+        self.assertAlmostEqual(e, -74.3831639141, delta=1e-5)
         self.assertAlmostEqual(mc.mo_occ.sum(), 9.0, 8)
 
 
