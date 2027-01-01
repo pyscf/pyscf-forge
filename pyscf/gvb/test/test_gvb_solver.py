@@ -16,7 +16,9 @@
 import unittest
 
 from pyscf import gto, mcscf, scf
-from pyscf.gvb import GVB, DensityFitting, ElectronRepulsionIntegrals
+from pyscf.gvb import GVB
+from pyscf.gvb.df import DensityFitting
+from pyscf.gvb.eris import ElectronRepulsionIntegrals
 
 
 class SolverTests(unittest.TestCase):
@@ -48,6 +50,18 @@ class SolverTests(unittest.TestCase):
         e2 = g2.lbfgs()
         self.assertTrue(g2.converged)
         self.assertAlmostEqual(e1, e2, 7)
+
+    def test_ci_solver_variants(self):
+        mol = gto.M(atom='H 0 0 0; H 0 0 1.0', basis='sto-3g', verbose=0)
+        mf = scf.RHF(mol).run()
+        energies = []
+        for solver in ('lbfgs', 'pair'):
+            gvb = GVB(mf, npair=1)
+            gvb.verbose = 0
+            gvb.ci_solver = solver
+            energies.append(gvb.kernel())
+            self.assertTrue(gvb.converged)
+        self.assertAlmostEqual(energies[0], energies[1], 8)
 
     def test_exact_and_df_engines(self):
         mol = gto.M(atom='O 0 0 0; H 0 0 0.97; H 0 0.97 0',

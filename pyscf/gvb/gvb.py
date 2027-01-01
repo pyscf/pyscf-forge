@@ -1,3 +1,18 @@
+#!/usr/bin/env python
+# Copyright 2026 The PySCF Developers. All Rights Reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 # Authors:
 #          Shirong Wang <srwang20@fudan.edu.cn>
 #          Junjie Yang <yangjunjie0320@gmail.com>
@@ -35,25 +50,6 @@ def _check_scf_env(mf):
                 "GVB only supports spin-free 1-component X2C (sfx2c1e / mf.x2c1e()), "
                 f"not {type(with_x2c).__name__}."
             )
-
-
-def _solve_2x2_ci(h_aa, h_bb, h_ab):
-    """Lowest eigenpair of symmetric 2x2 [[h_aa, h_ab], [h_ab, h_bb]] with c_a >= 0."""
-    avg = 0.5 * (h_aa + h_bb)
-    delta = 0.5 * (h_bb - h_aa)
-    rad = float(np.hypot(delta, h_ab))
-    eig_min, eig_max = avg - rad, avg + rad
-    if rad == 0.0:
-        return 1.0, 0.0, eig_min, eig_max
-    if delta >= 0.0:
-        rp = rad + delta
-        norm = np.sqrt(2.0 * rad * rp)
-        c_a, c_b = rp / norm, -h_ab / norm
-    else:
-        rm = rad - delta
-        norm = np.sqrt(2.0 * rad * rm)
-        c_a, c_b = (h_ab / norm, -rm / norm) if h_ab >= 0.0 else (-h_ab / norm, rm / norm)
-    return float(c_a), float(c_b), float(eig_min), float(eig_max)
 
 
 class _GVBScanner(lib.SinglePointScanner):
@@ -404,7 +400,7 @@ class GVB(GVBBase):
         proj='minbas',
         pairing=None,
         pair_method='tdm',
-        ci_solver='lbfgs',
+        ci_solver='pair',
         frozen=0,
         local_method=None,
     ):
@@ -426,7 +422,9 @@ class GVB(GVBBase):
         self.proj = proj
         self.pairing = pairing
         self.pair_method = pairing
-        self.ci_solver = ci_solver
+        self.ci_solver = str(ci_solver).lower()
+        if self.ci_solver not in ('lbfgs', 'pair'):
+            raise ValueError('Unknown ci_solver %r' % (ci_solver,))
         self.frozen = int(frozen)
         self.ci = ci
         self.guess_info = None
@@ -660,35 +658,25 @@ class GVB(GVBBase):
         if self.npair == 0:
             return np.zeros((0, 2), dtype=float), True
 
-        if ci is None or np.asarray(ci).shape != (self.npair, 2):
-            ci_arr = np.tile(np.array([0.99, -np.sqrt(1.0 - 0.99**2)]), (self.npair, 1))
-        else:
-            ci_arr = np.asarray(ci, dtype=float).copy()
-
-        m_pq = 2.0 * j_pq - k_pq
-        f_pair = np.empty(2 * self.npair, dtype=float)
-        f_pair[0::2] = ci_arr[:, 0] ** 2
-        f_pair[1::2] = ci_arr[:, 1] ** 2
-
-        converged = False
-        for _ in range(self.ci_max_cycle):
-            max_diff = 0.0
-            for k in range(self.npair):
-                ia, ib = 2 * k, 2 * k + 1
-                fa_old, fb_old = f_pair[ia], f_pair[ib]
-                g_ext_a = float(np.dot(m_pq[ia], f_pair)) - m_pq[ia, ia] * fa_old - m_pq[ia, ib] * fb_old
-                g_ext_b = float(np.dot(m_pq[ib], f_pair)) - m_pq[ib, ia] * fa_old - m_pq[ib, ib] * fb_old
-                h_aa = 2.0 * (h_fixed_pp[ia] + g_ext_a) + j_pq[ia, ia]
-                h_bb = 2.0 * (h_fixed_pp[ib] + g_ext_b) + j_pq[ib, ib]
-
-                ca_new, cb_new, _, _ = _solve_2x2_ci(h_aa, h_bb, k_pq[ia, ib])
-                max_diff = max(max_diff, abs(ca_new - ci_arr[k, 0]), abs(cb_new - ci_arr[k, 1]))
-                ci_arr[k, 0], ci_arr[k, 1] = ca_new, cb_new
-                f_pair[ia], f_pair[ib] = ca_new * ca_new, cb_new * cb_new
-            if max_diff < self.ci_conv_tol:
-                converged = True
-                break
-        return ci_arr, converged
+        solver = str(getattr(self, 'ci_solver', 'pair')).lower()
+        if solver in ('lbfgs', 'pair'):
+            from .pp import PairCISolver
+            if ci is None or np.asarray(ci).shape != (self.npair, 2):
+                ci0 = None
+            else:
+                arr = np.asarray(ci, dtype=float)
+                ci0 = np.column_stack((arr[:, 0], -arr[:, 1]))
+            fci = PairCISolver(self.mol, self.npair, nopen=0)
+            fci.verbose = self.verbose
+            fci.max_cycle = self.max_cycle_ci
+            fci.conv_tol = self.ci_conv_tol
+            fci.solver = solver
+            _, ci_out = fci.kernel_pair_integrals(
+                h_fixed_pp, j_pq, k_pq, ci0=ci0)
+            ci_out = np.asarray(ci_out, dtype=float)
+            ci_out[:, 1] *= -1.0
+            return ci_out, bool(fci.converged)
+        raise ValueError('Unknown ci_solver %r' % (self.ci_solver,))
 
     def _pair_mo_integrals(self, mo_coeff, h1e, vj, vk):
         s_core, s_open, s_pair0 = self._shell_layout()
@@ -732,8 +720,8 @@ class GVB(GVBBase):
             g_ext_b = g_all_pair[ib] - m_pq[ib, ia] * f_pair[ia] - m_pq[ib, ib] * f_pair[ib]
             h_aa = 2.0 * (h_fixed_pp[ia] + g_ext_a) + j_pq[ia, ia]
             h_bb = 2.0 * (h_fixed_pp[ib] + g_ext_b) + j_pq[ib, ib]
-            _, _, emin, emax = _solve_2x2_ci(h_aa, h_bb, k_pq[ia, ib])
-            h_tt[k, k] = 2.0 * (emax - emin)
+            delta = 0.5 * (h_bb - h_aa)
+            h_tt[k, k] = 4.0 * float(np.hypot(delta, k_pq[ia, ib]))
 
         for k in range(self.npair):
             ia, ib = 2 * k, 2 * k + 1
@@ -816,4 +804,4 @@ class GVB(GVBBase):
 GVBPP = GVB
 
 
-__all__ = ["GVBBase", "GVB", "GVBPP", "_solve_2x2_ci"]
+__all__ = ["GVBBase", "GVB", "GVBPP"]
