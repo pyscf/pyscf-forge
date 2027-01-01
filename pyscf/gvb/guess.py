@@ -451,11 +451,11 @@ def _build_localized_guess(mol, mf, ncore, npair, nopen=0, localize='pm',
     columns = [inner_core]
     if rem_occ:
         columns.append(loc_occ[:, rem_occ])
+    if nopen > 0:
+        columns.append(open_orbs)
     for k in range(npair):
         columns.append(pair_occ[:, k:k + 1])
         columns.append(pair_vir[:, k:k + 1])
-    if nopen > 0:
-        columns.append(open_orbs)
     if rem_vir.shape[1] > 0:
         columns.append(rem_vir)
     if rest_vir.shape[1] > 0:
@@ -576,11 +576,11 @@ def build_uno_guess(mf, npair, nopen=None):
         c_b_aligned = c_b
 
     columns = [c_core]
+    if nopen > 0:
+        columns.append(c_open)
     for k in range(npair):
         columns.append(c_a_aligned[:, k:k + 1])
         columns.append(c_b_aligned[:, k:k + 1])
-    if nopen > 0:
-        columns.append(c_open)
     if c_vir.shape[1] > 0:
         columns.append(c_vir)
     return numpy.asarray(numpy.hstack(columns), dtype=float)
@@ -616,8 +616,8 @@ def build_loc_uno_guess(mol, mf, ncore, npair, nopen=0,
             Logging level; defaults to ``mol.verbose``.
 
     Returns:
-        (mo_coeff, info) where ``mo_coeff`` is ordered as inactive core,
-        interleaved pairs ``(g_k, u_k)``, open-shell orbitals, and remaining
+        (mo_coeff, info) where ``mo_coeff`` is in GAMESS order: inactive core,
+        open-shell orbitals, interleaved pairs ``(g_k, u_k)``, and remaining
         virtuals.  ``info`` contains ``scheme='uno'``, ``uno_occ`` (sorted UNO
         occupations), ``pairs``, ``tdm``, and the guess options.
     '''
@@ -671,11 +671,11 @@ def build_loc_uno_guess(mol, mf, ncore, npair, nopen=0,
     pair_vir = loc_vir[:, [p[1] for p in pairs]]
 
     columns = [core]
+    if nopen > 0:
+        columns.append(open_orbs)
     for k in range(npair):
         columns.append(pair_occ[:, k:k + 1])
         columns.append(pair_vir[:, k:k + 1])
-    if nopen > 0:
-        columns.append(open_orbs)
     if rest_vir.shape[1] > 0:
         columns.append(rest_vir)
     mo_out = numpy.hstack(columns)
@@ -765,8 +765,8 @@ def build_proj_loc_guess(mol, mf, ncore, npair, nopen=0,
             Optional density-fitting object for exchange pairing.
 
     Returns:
-        (mo_coeff, info) with orbitals ordered as core, interleaved pairs,
-        open-shell orbitals, and remaining virtuals.
+        (mo_coeff, info) with orbitals in GAMESS order: core, open-shell
+        orbitals, interleaved pairs, and remaining virtuals.
     """
     if pairing is None:
         pairing = pair_method

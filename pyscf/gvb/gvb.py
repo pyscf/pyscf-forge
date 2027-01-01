@@ -472,7 +472,6 @@ class GVB(GVBBase):
             is_uhf = (isinstance(mf.mo_coeff, (tuple, list)) or
                       np.ndim(mf.mo_coeff) == 3)
             fallback_mf = mf
-            guess_layout = 'ours'
             resolved_guess = self.init_guess
             if resolved_guess == 'auto':
                 resolved_guess = 'loc_uno' if is_uhf else 'proj_loc'
@@ -536,8 +535,8 @@ class GVB(GVBBase):
                     mo_coeff = None
             if mo_coeff is None:
                 mo_coeff = fallback_mf.mo_coeff.copy()
-                # Canonical fallback ordering in our internal layout:
-                # core, interleaved pair (occupied, reverse virtual), open.
+                # Canonical fallback in GAMESS order:
+                # core, open, interleaved pair (occupied, reverse virtual), vir.
                 nmo = mo_coeff.shape[1]
                 occ = getattr(fallback_mf, 'mo_occ', None)
                 if occ is None or np.ndim(occ) != 1 or len(occ) != nmo:
@@ -558,25 +557,15 @@ class GVB(GVBBase):
                 open_orbs = sing[:self.nopen]
                 pair_u = virt[:self.npair]
                 order = list(core)
+                order.extend(open_orbs)
                 for k in range(self.npair):
                     order.append(pair_g[k])
                     order.append(pair_u[self.npair - 1 - k])
-                order.extend(open_orbs)
                 order.extend(virt[self.npair:])
                 used = set(order)
                 order.extend(i for i in range(nmo) if i not in used)
                 mo_coeff = mo_coeff[:, order]
 
-            # Convert our guess layout [core | pairs | open | vir] to the
-            # GAMESS layout used internally [core | open | pairs | vir].
-            if self.nopen > 0 and guess_layout == 'ours':
-                nmo = mo_coeff.shape[1]
-                order = list(range(self.ncore))
-                o0 = self.ncore + 2 * self.npair
-                order += list(range(o0, o0 + self.nopen))
-                order += list(range(self.ncore, o0))
-                order += list(range(o0 + self.nopen, nmo))
-                mo_coeff = mo_coeff[:, order]
             self.mo_coeff = np.asarray(mo_coeff, dtype=float).copy()
         else:
             self.guess_info = {'scheme': 'user'}
