@@ -87,7 +87,8 @@
         "tested": "QChem 5.1.1",
         "notes": "This implementation should be the same to rhetoric of original paper (rounded at 1e-10).",
         "alias": [
-            "PBE_QIDH_QCHEM"
+            "PBE_QIDH_QCHEM",
+            "PBE0_QIDH"
         ]
     },
     "PBE_QIDH_Gaussian": {

@@ -22,11 +22,16 @@ from pyscf.dh.xccode.xcjson import FUNCTIONALS_DICT
 from pyscf.dft.libxc import XCFunctionalCache
 from pyscf import dft
 import numpy
+import re
 
 _D3_VERSIONS = {
     "bj": "d3bj", "zero": "d3zero", "bjm": "d3bjm", "mbj": "d3mbj",
     "zerom": "d3zerom", "mzero": "d3mzero", "op": "d3op",
 }
+_D3_SUFFIX = re.compile(
+    r"(?:[-_]|(?<!DFT))D3(?:\((?:BJ|ZERO|BJM|MBJ|ZEROM|MZERO|OP)\)|BJ|ZERO|BJM|MBJ|ZEROM|MZERO|OP)?$",
+    re.IGNORECASE,
+)
 
 
 def _register_ext_params(xc_list):
@@ -105,12 +110,7 @@ def _check_unsupported(name):
 
 
 def _strip_d3_suffix(name: str) -> str:
-    for s in ("_D3BJ", "_D3ZERO", "_D3BJM", "_D3ZEROM", "_D3OP",
-              "D3BJ", "D3ZERO", "D3BJM", "D3ZEROM", "D3OP",
-              "_D3", "D3", "-D3", "-D3BJ", "-D3ZERO"):
-        if name.upper().endswith(s.upper()):
-            return name[:-len(s)]
-    return name
+    return _D3_SUFFIX.sub("", name.strip())
 
 
 def _extract_components(xc_eng, xc_scf, name):

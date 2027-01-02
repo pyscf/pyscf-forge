@@ -21,15 +21,9 @@ from __future__ import annotations
 
 import math
 import numbers
-import re
 from dataclasses import dataclass, field
 
 from pyscf.dh.xccode import XCDH, XCList, XCType, parse_xc_dh
-
-_XCCODE_NAMES = {'HFMP2': 'MP2', 'PBEQIDH': 'PBE-QIDH', 'PBE0QIDH': 'PBE-QIDH',
-                 'WB97X2': 'wB97X_2'}
-_D3_IN_PARENTHESES = re.compile(r'(?<!DFT)D3\((BJ|ZERO)\)$', re.IGNORECASE)
-_DISPERSION_SUFFIX = re.compile(r'(?<!DFT)(D3BJ|D3ZERO|D3|D4)$', re.IGNORECASE)
 
 
 def check_kappa(kappa: float | None) -> float | None:
@@ -82,23 +76,6 @@ def is_pure_hf(xc: str) -> bool:
     return xc.replace(' ', '').rstrip(',').upper() == 'HF'
 
 
-def _xccode_name(name):
-    """Spell the common names HF-MP2, PBE0-QIDH, wB97X-2 and X-D3(BJ) the way xccode does.
-
-    xccode reads 'HF-MP2' as HF minus MP2 and 'wB97X-2' as wB97X minus 2. It
-    has no dispersion-corrected entries for the functionals in
-    ``_XCCODE_NAMES``, so their dispersion suffix is returned separately.
-    Other names keep theirs, because xccode can have other coefficients for them.
-    """
-    name = _D3_IN_PARENTHESES.sub(r'D3\1', name.strip())
-    base, suffix = name, ''
-    match = _DISPERSION_SUFFIX.search(name)
-    if match:
-        base, suffix = name[:match.start()], match.group().upper()
-    alias = _XCCODE_NAMES.get(re.sub(r'[-_\s]', '', base).upper())
-    return (name, '') if alias is None else (alias, suffix)
-
-
 def _check_pt2_terms(code, xc):
     """Refuse perturbative terms other than MP2, which xccode leaves in the libxc code strings.
 
@@ -136,10 +113,8 @@ def parse_dh_xc(xc) -> DoubleHybridFunctional:
     """
     if isinstance(xc, DoubleHybridFunctional):
         return xc
-    suffix = ''
     if isinstance(xc, str):
-        code, suffix = _xccode_name(xc)
-        name = f'{code}-{suffix}' if suffix else code
+        code = name = xc.strip()
     elif isinstance(xc, (tuple, list)) and len(xc) == 2 and all(isinstance(x, str) for x in xc):
         code, name = tuple(xc), ' // '.join(xc)
     else:
@@ -154,9 +129,6 @@ def parse_dh_xc(xc) -> DoubleHybridFunctional:
         raise ValueError(f'Unknown double-hybrid functional {xc!r}: {err.args[0]}') from err
     if not xc_scf:
         raise ValueError(f'{xc!r} has no exchange-correlation or HF term for the SCF.')
-    dispersion = _dispersion_from_xccode(xc_add)
-    if suffix:
-        dispersion = {'method': 'd3bj' if suffix == 'D3' else suffix.lower(), 'xc': code}
     return DoubleHybridFunctional(
         xc_scf=xc_scf, xc_nscf=xc_nscf, c_pt2=1.0, c_os=c_os, c_ss=c_ss,
-        dispersion=dispersion, name=name)
+        dispersion=_dispersion_from_xccode(xc_add), name=name)

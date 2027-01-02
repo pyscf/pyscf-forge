@@ -19,8 +19,10 @@
 """D3(BJ) and D3(0) dispersion energies of periodic cells.
 
 This module needs the optional dftd3 package (simple-dftd3).
-``pyscf.dispersion.dftd3`` is not used because it passes a single periodicity
-flag to a library call that reads three, and it has no custom parameters.
+``pyscf.dispersion.dftd3`` (``pyscf-dispersion`` 1.7.0) is not used because it
+does not accept custom damping parameters (no ``dftd3_new_*_damping`` /
+``set_param``) and does not filter out ghost atoms (``Z=0``). This module can
+switch to ``pyscf.dispersion.dftd3`` once those are supported upstream.
 """
 import numpy as np
 

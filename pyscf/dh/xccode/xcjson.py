@@ -36,8 +36,7 @@ FUNCTIONALS_DICT = {key.upper(): val for key, val in FUNCTIONALS_DICT.items()}
 FUNCTIONALS_DICT_ADD = dict()
 for key in FUNCTIONALS_DICT:
     for alias in FUNCTIONALS_DICT[key].get("alias", []):
-        FUNCTIONALS_DICT_ADD[alias] = FUNCTIONALS_DICT[key]
-        FUNCTIONALS_DICT_ADD[alias]["see_also"] = key
+        FUNCTIONALS_DICT_ADD[alias.upper()] = {**FUNCTIONALS_DICT[key], "see_also": key}
 FUNCTIONALS_DICT.update(FUNCTIONALS_DICT_ADD)
 
 # handle underscores for 5-th functionals
@@ -45,8 +44,7 @@ FUNCTIONALS_DICT_ADD = dict()
 for key in FUNCTIONALS_DICT:
     sub_key = re.sub("[-_/]", "", key)
     if sub_key != key:
-        FUNCTIONALS_DICT_ADD[sub_key] = FUNCTIONALS_DICT[key]
-        FUNCTIONALS_DICT_ADD[sub_key]["see_also"] = key
+        FUNCTIONALS_DICT_ADD[sub_key] = {**FUNCTIONALS_DICT[key], "see_also": key}
 FUNCTIONALS_DICT.update(FUNCTIONALS_DICT_ADD)
 
 # handle D3 -> D3BJ suffix (old naming convention)
