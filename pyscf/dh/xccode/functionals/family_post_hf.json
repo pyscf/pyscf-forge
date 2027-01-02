@@ -1,7 +1,10 @@
 {
     "MP2": {
         "code": "HF, MP2",
-        "ref": "10.1103/PhysRev.46.618"
+        "ref": "10.1103/PhysRev.46.618",
+        "alias": [
+            "HF_MP2"
+        ]
     },
     "MP2cr": {
         "code": "HF, MP2CR",

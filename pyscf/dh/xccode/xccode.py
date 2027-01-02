@@ -30,6 +30,8 @@ from .xctype import XCType
 from .xcinfo import XCInfo, REGEX_XC, _canonical_xc_name
 from .xcjson import _NAME_WITH_DASH, FUNCTIONALS_DICT
 
+_D3_IN_PARENTHESES = re.compile(r"(?<!DFT)D3\((BJ|ZERO|BJM|MBJ|ZEROM|MZERO|OP)\)$")
+
 
 class XCList:
     """
@@ -97,6 +99,7 @@ class XCList:
         5. list of parameters with parentheses
         """
         token = token.upper().replace(" ", "")
+        token = _D3_IN_PARENTHESES.sub(r"D3\1", token)
         for key, val in _NAME_WITH_DASH:
             token = token.replace(key, val)
         if len(token) == 0:
@@ -138,12 +141,11 @@ class XCList:
             sgn = (-1)**sgn.count("-")
             fac = sgn if len(fac) == 0 else sgn * float(fac[:-1])
 
-            FUNCTIONALS_DICT_UPPER = {key.upper(): val for (key, val) in FUNCTIONALS_DICT.items()}
-            if name in FUNCTIONALS_DICT_UPPER and guess_type == XCType.HYB:
+            if name in FUNCTIONALS_DICT and guess_type == XCType.HYB:
                 if len(parameters) != 0:
                     raise ValueError(
                         "XC name {:} have parameters as hybrid functional, which is not acceptable.".format(name))
-                entry = FUNCTIONALS_DICT_UPPER[name]
+                entry = FUNCTIONALS_DICT[name]
                 if code_scf:
                     xc_list_add = cls.parse_token(entry.get("code_scf", entry["code"]), code_scf)
                 else:

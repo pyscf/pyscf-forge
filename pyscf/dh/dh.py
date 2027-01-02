@@ -20,7 +20,6 @@
 
 from pyscf import lib, gto, dft, df
 from pyscf.dh.dhutil import calc_batch_size, timing, HybridDict
-from pyscf.dispersion.dftd3 import DFTD3Dispersion
 from pyscf.dh.xccode import parse_xc_dh, xc_equal
 
 
@@ -172,6 +171,7 @@ class DHBase(lib.StreamObject):
         mol = self.mol
         eng_nuc = mol.energy_nuc()
         if "D3" in self.xc_add:
+            from pyscf.dispersion.dftd3 import DFTD3Dispersion
             d3_info = self.xc_add["D3"]
             model = DFTD3Dispersion(mol, xc=d3_info["xc"], version=d3_info["version"])
             eng_nuc += model.get_dispersion()["energy"]
