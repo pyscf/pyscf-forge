@@ -308,6 +308,65 @@ class PairCISolver(lib.StreamObject):
         self.pi = pi
         self.unit_id = unit
 
+    def _optimize_hjk(self, hdiag, J, K, ci0=None, verbose=None):
+        log = logger.new_logger(self, verbose)
+        theta0 = self._initial_theta(ci0)
+        if self.npair == 0:
+            theta = theta0
+            energy, grad = _energy_and_grad(theta, hdiag, J, K, 0, self.nopen)
+            self.converged = True
+        elif self.solver == 'pair':
+            theta, energy, grad, self.converged = _solve_pair_by_pair(
+                theta0, hdiag, J, K, self.npair, self.nopen,
+                self.conv_tol, self.max_cycle)
+        elif self.solver == 'lbfgs':
+            bounds = [(0.0, 0.5 * numpy.pi)] * self.npair
+            res = scipy.optimize.minimize(
+                _energy_and_grad, theta0,
+                args=(hdiag, J, K, self.npair, self.nopen),
+                jac=True, method='L-BFGS-B', bounds=bounds,
+                options={'gtol': self.conv_tol, 'ftol': self.conv_tol,
+                         'maxiter': self.max_cycle})
+            theta = numpy.clip(res.x, 0.0, 0.5 * numpy.pi)
+            energy = float(res.fun)
+            grad = res.jac
+            grad_norm = numpy.linalg.norm(grad)
+            self.converged = bool(
+                res.success or grad_norm <= max(self.conv_tol, 1e-7))
+        else:
+            raise ValueError('Unknown pair-CI solver %r' % (self.solver,))
+
+        self.e_active = float(energy)
+        self.ci = numpy.column_stack((numpy.cos(theta), numpy.sin(theta)))
+        self._set_theta(theta)
+        log.debug('GVB pair CI: E = %.15g  |g| = %.3g  converged = %s',
+                  energy, numpy.linalg.norm(grad), self.converged)
+        return float(energy), grad
+
+    def kernel_pair_integrals(self, hdiag, J, K, ci0=None, verbose=None):
+        '''Optimize pair angles from diagonal one-electron and pair J/K integrals.
+
+        ``hdiag`` has length ``2 * npair + nopen``; ``J[p, q] = (pp|qq)``
+        and ``K[p, q] = (pq|qp)`` in the active-orbital ordering.
+
+        Returns:
+            (e_active, ci) optimized active-space energy and pair coefficients.
+        '''
+        hdiag = numpy.asarray(hdiag, dtype=float)
+        J = numpy.asarray(J, dtype=float)
+        K = numpy.asarray(K, dtype=float)
+        norb = hdiag.shape[0]
+        if self.npair is None:
+            if norb < self.nopen or (norb - self.nopen) % 2 != 0:
+                raise ValueError('Invalid active space for GVB-PP')
+            self.npair = (norb - self.nopen) // 2
+        if norb != 2 * self.npair + self.nopen:
+            raise ValueError(
+                'Expected %d active orbitals, got %d'
+                % (2 * self.npair + self.nopen, norb))
+        energy, _ = self._optimize_hjk(hdiag, J, K, ci0=ci0, verbose=verbose)
+        return energy, self.ci
+
     def kernel(self, h1eff, eri_cas, ci0=None, ecore=0.0,
                verbose=None, **kwargs):
         '''Optimize pair angles for fixed active-space orbitals.
@@ -329,7 +388,6 @@ class PairCISolver(lib.StreamObject):
             (e_tot, ci) total energy including ``ecore`` and optimized pair
             coefficients.
         '''
-        log = logger.new_logger(self, verbose)
         ncas = eri_cas.shape[0]
         if eri_cas.shape != (ncas, ncas, ncas, ncas):
             raise ValueError('eri_cas has unexpected shape %s' % (eri_cas.shape,))
@@ -344,36 +402,7 @@ class PairCISolver(lib.StreamObject):
         hdiag = numpy.diag(h1eff).copy()
         J = numpy.einsum('iijj->ij', eri_cas)
         K = numpy.einsum('ijji->ij', eri_cas)
-
-        theta0 = self._initial_theta(ci0)
-        if self.npair == 0:
-            theta = theta0
-            energy, grad = _energy_and_grad(theta, hdiag, J, K, 0, self.nopen)
-            self.converged = True
-        elif self.solver == 'pair':
-            theta, energy, grad, self.converged = _solve_pair_by_pair(
-                theta0, hdiag, J, K, self.npair, self.nopen,
-                self.conv_tol, self.max_cycle)
-        elif self.solver == 'lbfgs':
-            bounds = [(0.0, 0.5 * numpy.pi)] * self.npair
-            res = scipy.optimize.minimize(
-                _energy_and_grad, theta0,
-                args=(hdiag, J, K, self.npair, self.nopen),
-                jac=True, method='L-BFGS-B', bounds=bounds,
-                options={'gtol': self.conv_tol, 'ftol': self.conv_tol,
-                         'maxiter': self.max_cycle})
-            theta = numpy.clip(res.x, 0.0, 0.5 * numpy.pi)
-            energy = float(res.fun)
-            grad = res.jac
-            self.converged = bool(res.success)
-        else:
-            raise ValueError('Unknown pair-CI solver %r' % (self.solver,))
-
-        self.e_active = float(energy)
-        self.ci = numpy.column_stack((numpy.cos(theta), numpy.sin(theta)))
-        self._set_theta(theta)
-        log.debug('GVB pair CI: E = %.15g  |g| = %.3g  converged = %s',
-                  energy, numpy.linalg.norm(grad), self.converged)
+        energy, _ = self._optimize_hjk(hdiag, J, K, ci0=ci0, verbose=verbose)
         return float(energy) + ecore, self.ci
 
     def make_rdm12(self, ci=None):

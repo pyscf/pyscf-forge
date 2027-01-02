@@ -16,9 +16,8 @@
 import unittest
 
 import numpy
-from pyscf import gto
-from pyscf import scf
-from pyscf.gvb import GVB
+from pyscf import gto, ao2mo, scf
+from pyscf.gvb import GVB, GVBPP
 from pyscf.gvb.pp import PairCISolver, _energy_and_grad
 
 
@@ -29,12 +28,26 @@ def _physical_active_integrals(mol, ncore, npair, nopen=0):
         mf = scf.RHF(mol).run()
     mc = GVB(mf, ncore=ncore, npair=npair, nopen=nopen)
     mc.verbose = 0
-    eris = mc._build_eris(mc.mo_coeff)
-    h1eff, eri_cas, _ = mc._get_h1eff_h2eff(mc.mo_coeff, eris)
+    mo = mc.mo_coeff
+    # GVB internal layout is [core | open | pairs | vir]; PairCISolver
+    # expects active orbitals ordered as pairs followed by open shells.
+    pair_idx = list(range(mc.ncore + mc.nopen,
+                          mc.ncore + mc.nopen + 2 * mc.npair))
+    open_idx = list(range(mc.ncore, mc.ncore + mc.nopen))
+    mo_active = mo[:, pair_idx + open_idx]
+    ncas = mc.ncas
+    eri = ao2mo.restore(1, ao2mo.full(mol, mo_active), ncas)
+    h1 = mf.get_hcore()
+    if mc.ncore > 0:
+        mo_core = mo[:, :mc.ncore]
+        dm_core = numpy.dot(mo_core, mo_core.T) * 2.0
+        vj, vk = mf.get_jk(mol, dm_core)
+        h1 = h1 + vj - 0.5 * vk
+    h1eff = numpy.dot(numpy.dot(mo_active.T, h1), mo_active)
     hdiag = numpy.diag(h1eff).copy()
-    J = numpy.einsum('iijj->ij', eri_cas)
-    K = numpy.einsum('ijji->ij', eri_cas)
-    return h1eff, eri_cas, hdiag, J, K
+    J = numpy.einsum('iijj->ij', eri)
+    K = numpy.einsum('ijji->ij', eri)
+    return h1eff, eri, hdiag, J, K
 
 
 class KnownValues(unittest.TestCase):
@@ -96,7 +109,7 @@ class KnownValues(unittest.TestCase):
         mc.verbose = 0
         e = mc.kernel()
         self.assertTrue(mc.converged)
-        self.assertAlmostEqual(e, -2.150756692612, 7)
+        self.assertAlmostEqual(e, -2.150765508234, 7)
         self.assertAlmostEqual(numpy.linalg.norm(mc.ci[0]), 1.0, 10)
         self.assertAlmostEqual(numpy.linalg.norm(mc.ci[1]), 1.0, 10)
 
@@ -107,18 +120,33 @@ class KnownValues(unittest.TestCase):
         mc.verbose = 0
         e = mc.kernel()
         self.assertTrue(mc.converged)
-        self.assertAlmostEqual(e, -74.362326245632, 7)
+        self.assertAlmostEqual(e, -74.38316391408, 7)
+
+    def test_gvbpp_alias(self):
+        self.assertIs(GVBPP, GVB)
 
     def test_mc1step_mc2step_api(self):
         mol = gto.M(atom='H 0 0 0; H 0 0 0.74', basis='sto-3g', verbose=0)
         mf = scf.RHF(mol).run()
         mc = GVB(mf)
         mc.verbose = 0
-        with self.assertRaises(NotImplementedError):
-            mc.mc1step()
-        e = mc.mc2step()
+        e = mc.mc1step()
         self.assertTrue(mc.converged)
         self.assertAlmostEqual(e, mc.e_tot, 12)
+        mc2 = GVB(mf)
+        mc2.verbose = 0
+        e2 = mc2.mc2step()
+        self.assertAlmostEqual(e2, e, 8)
+
+    def test_heh_plus(self):
+        mol = gto.M(atom='He 0 0 0; H 0 0 1.0', basis='sto-3g',
+                    charge=1, verbose=0)
+        mf = scf.RHF(mol).run()
+        mc = GVB(mf, npair=1)
+        mc.verbose = 0
+        e = mc.kernel()
+        self.assertTrue(mc.converged)
+        self.assertAlmostEqual(e, -2.86020512258, 8)
 
     def test_h2(self):
         mol = gto.M(atom='H 0 0 0; H 0 0 0.74', basis='cc-pvdz', verbose=0)
@@ -140,7 +168,7 @@ class KnownValues(unittest.TestCase):
         e_exact = mc.kernel()
         self.assertTrue(mc.converged)
         self.assertEqual(mc.guess_info['scheme'], 'rhf')
-        self.assertAlmostEqual(e_exact, -2.150756692623, 7)
+        self.assertAlmostEqual(e_exact, -2.150765508234, 7)
 
         mcd = GVB(mf, ncore=0, npair=2).density_fit()
         mcd.verbose = 0
@@ -177,7 +205,7 @@ class KnownValues(unittest.TestCase):
         mc.verbose = 0
         e = mc.kernel()
         self.assertTrue(mc.converged)
-        self.assertAlmostEqual(e, -74.362326245632, 7)
+        self.assertAlmostEqual(e, -74.38316391408, 7)
         self.assertAlmostEqual(mc.mo_occ.sum(), 9.0, 8)
 
     def test_oh_open_shell_multi_pair(self):
@@ -189,7 +217,7 @@ class KnownValues(unittest.TestCase):
         mc.max_cycle = 60
         e = mc.kernel()
         self.assertTrue(mc.converged)
-        self.assertAlmostEqual(e, -75.386179187913, 6)
+        self.assertAlmostEqual(e, -75.396274639328, 6)
         self.assertAlmostEqual(mc.mo_occ.sum(), 9.0, 8)
 
 

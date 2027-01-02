@@ -15,200 +15,420 @@
 
 # Authors:
 #          Shirong Wang <srwang20@fudan.edu.cn>
+#          Junjie Yang <yangjunjie0320@gmail.com>
 
-'''Generalized valence bond (perfect pairing) SCF.
-
-References:
-    F. W. Bobrowicz and W. A. Goddard III, "The Self-Consistent Field
-    Equations for Generalized Valence Bond and Open-Shell Restricted
-    Hartree-Fock Wave Functions", in Methods of Electronic Structure Theory,
-    Modern Theoretical Chemistry Vol. 3, ed. H. F. Schaefer III (Plenum Press,
-    New York, 1977), pp. 79-127.
-    G. Chaban, M. W. Schmidt, and M. S. Gordon, "Approximate second order
-    method for orbital optimization of SCF and MCSCF wavefunctions",
-    Theor. Chem. Acc. 97, 88-95 (1997).
-'''
-
-from functools import reduce
-import numpy
-import scipy.linalg
-
-from pyscf import lib
-from pyscf import scf
-from pyscf.lib import logger
-from pyscf.mcscf import casci
-from pyscf.mcscf import mc1step
-from pyscf.mcscf import mc_ao2mo
-from pyscf.mcscf import df as mcdf
-from pyscf.gvb.pp import PairCISolver
-from pyscf.gvb.guess import build_rhf_guess, build_uno_guess
-
-expmat = scipy.linalg.expm
+"""Base interface (``GVBBase``) and Perfect Pairing solver (``GVB``/``GVBPP``) in PySCF style."""
 
 
-class GVB(lib.StreamObject):
-    '''Perfect-pairing GVB wavefunction.
+import numpy as np
 
-    The active space contains ``2 * npair`` pair orbitals, ordered as adjacent
-    pairs ``(g_k, u_k)``, followed by ``nopen`` high-spin singly occupied
-    alpha orbitals.  Each pair is a singlet geminal
+from pyscf import gto, lib, scf
+from pyscf.lib import StreamObject, logger
 
-        |G_k> = c_k |g_k^2> - s_k |u_k^2>.
+from . import addons, df, eris
+from .guess import (
+    build_loc_uno_guess,
+    build_proj_loc_guess,
+    build_uno_guess,
+)
+from .solver import coupled_aughess, lbfgs, lowdin_orth, newton, two_step_aughess
 
-    Closed-shell (``nopen = 0``) and high-spin open-shell (``nopen = mol.spin``)
-    systems are supported.
 
-    Orbital ordering in ``mo_coeff`` is:
+def _check_scf_env(mf):
+    """Validate unsupported reference SCF configurations."""
+    if getattr(mf, "only_dfj", False):
+        raise NotImplementedError(
+            "GVB does not support only_dfj=True (DF-J with exact-K). "
+            "Use full density fitting (mf.density_fit()) or exact ERIs."
+        )
+    with_x2c = getattr(mf, "with_x2c", None)
+    if with_x2c is not None:
+        from pyscf.x2c import sfx2c1e
 
-    - ``0 : ncore``: inactive doubly occupied orbitals,
-    - ``ncore : ncore + 2*npair``: active pair orbitals ``(g_k, u_k)``,
-    - ``ncore + 2*npair : ncore + 2*npair + nopen``: singly occupied alpha
-      orbitals,
-    - remaining columns: inactive virtual orbitals.
+        if not isinstance(with_x2c, sfx2c1e.SpinFreeX2CHelper):
+            raise NotImplementedError(
+                "GVB only supports spin-free 1-component X2C (sfx2c1e / mf.x2c1e()), "
+                f"not {type(with_x2c).__name__}."
+            )
 
-    Args:
-        mf : RHF, ROHF, or UHF object
-            A converged SCF reference object.  The reference type selects
-            the initial guess: RHF/ROHF uses the RHF-based guess, and UHF
-            uses the UNO guess.
-        npair : int, optional
-            Number of GVB pairs.  If omitted, it is inferred from the electron
-            count together with ``ncore`` and ``nopen``.  Use
-            :func:`pyscf.gvb.estimate_npair` to estimate it from the
-            minimal-basis rule.
-        ncore : int, optional
-            Number of inactive doubly occupied orbitals.  If omitted, it is
-            inferred from the electron count and ``npair``.
-        nopen : int, optional
-            Number of high-spin singly occupied alpha orbitals.  Defaults to
-            ``mol.spin`` and must equal ``mol.spin``.
-        mo_coeff : ndarray, optional
-            Explicit orbital coefficients in the GVB internal ordering.  When
-            supplied, the initial guess machinery is skipped.
-        ci : ndarray, optional
-            Initial pair-CI coefficients with shape ``(npair, 2)``; each row is
-            ``(c_k, s_k)`` and is normalized internally.  When omitted, the
-            pair-CI solver starts from a weak-correlation guess.
-        init_guess : str or None, default 'auto'
-            Initial orbital guess mode.  ``'auto'`` (alias ``'loc'``) uses the
-            RHF-based localized transition-dipole guess for RHF/ROHF
-            references and the UNO guess for UHF references.  ``'canonical'``
-            (also ``None`` or ``'none'``) uses canonical RHF/ROHF orbitals
-            with reverse-ordered active virtuals.  If the selected guess
-            fails, the canonical guess is used with a warning when possible.
-        localize : str or None, default 'pm'
-            Localization method for active occupied and active virtual spaces
-            in the RHF-based and UNO guesses.  Supported values are ``'pm'``
-            (Pipek-Mezey), ``'boys'`` (Boys), and ``None`` (no localization).
-        minimal_basis : str, default 'sto-6g'
-            Minimal basis used to project active virtual orbitals in the
-            RHF-based guess.
-        pair_method : str, default 'tdm'
-            Pairing method for localized orbitals.  Currently only ``'tdm'``
-            (transition-dipole assignment) is supported.
-        ci_solver : str, default 'lbfgs'
-            Pair-CI optimization algorithm.  ``'lbfgs'`` uses bounded
-            L-BFGS-B with an analytic gradient.  ``'pair'`` uses a
-            GAMESS-style iterative pair-by-pair 2x2 diagonalization.
 
-    Attributes:
-        ncore : int
-            Number of inactive doubly occupied orbitals.
-        npair : int
-            Number of GVB pairs.
-        nopen : int
-            Number of high-spin singly occupied orbitals.
-        ncas : int
-            Number of active orbitals, ``2 * npair + nopen``.
-        nelecas : tuple of (int, int)
-            Derived active alpha and beta electron counts,
-            ``(npair + nopen, npair)``.  Kept as an attribute for
-            compatibility with PySCF's MCSCF second-order optimizer routines.
-        mo_coeff : ndarray
-            Final orbital coefficients in the GVB ordering described above.
-        mo_occ : ndarray
-            Spatial natural-orbital occupations in the final MO basis.  Values
-            are 2 for inactive core orbitals, ``2*c_k**2`` and ``2*s_k**2``
-            for the two orbitals of pair ``k``, 1 for open-shell orbitals,
-            and 0 for inactive virtuals.
-        mo_energy : ndarray
-            Diagonal Fock energies in the final MO basis.
-        ci : ndarray
-            Pair-CI coefficients with shape ``(npair, 2)``, rows
-            ``(c_k, s_k)``.
-        e_tot : float
-            Total GVB energy after :meth:`kernel`.
-        e_gvb : float
-            Active-space GVB energy excluding the core energy.
-        e_cas : float
-            Alias of ``e_gvb`` kept for compatibility with CASSCF-style
-            output.
-        converged : bool
-            Whether the macro-iteration loop converged.
-        fcisolver : PairCISolver
-            Pair-CI solver object; its ``f``, ``alpha_occ``, ``beta_occ``,
-            ``pi``, and ``unit_id`` attributes describe the final active-space
-            occupation and pairing terms.
-        with_df : DF object or None
-            Density-fitting object used for J/K and active-space integrals.
-        ci_solver : str
-            Pair-CI solver selected for ``fcisolver.solver``.
-        guess_info : dict or None
-            Diagnostics for the selected initial guess.  Contains ``scheme``
-            (``'rhf'``, ``'uno'``, ``'canonical'``, or ``'user'``),
-            ``pairs``, ``tdm``, and scheme-specific diagnostics such as
-            ``singular_values`` for the RHF guess or ``uno_occ`` for the UNO
-            guess.  For a canonical or failed guess, ``scheme`` is
-            ``'canonical'`` and an optional ``error`` key records the failure
-            reason.
-        conv_tol, conv_tol_grad : float
-            Energy and orbital-gradient convergence thresholds.
-        max_cycle, max_cycle_ci : int
-            Maximum macro-iterations and pair-CI optimization cycles.
-        ci_conv_tol : float
-            Pair-CI optimization tolerance.
-        max_stepsize : float
-            Maximum orbital-rotation step size in the second-order optimizer.
-        ah_*, kf_*, scale_restoration, small_rot_tol : float or int
-            Second-order CIAH optimizer controls forwarded from PySCF's MCSCF
-            machinery.
-    '''
+class _GVBScanner(lib.SinglePointScanner):
+    """PES scanner wrapper for :class:`GVBBase` subclasses."""
 
-    conv_tol = 1e-8
-    conv_tol_grad = 1e-4
-    max_cycle = 50
-    max_cycle_ci = 100
-    ci_conv_tol = 1e-8
-    max_stepsize = 0.05
-    ah_level_shift = 1e-8
+    def __init__(self, gvb_obj):
+        self.__dict__.update(gvb_obj.__dict__)
+        self._scf = gvb_obj._scf.as_scanner()
+
+    def __call__(self, mol_or_geom, mo_coeff = None):
+        mol = (
+            mol_or_geom
+            if isinstance(mol_or_geom, gto.MoleBase)
+            else self.mol.set_geom_(mol_or_geom, inplace=False)
+        )
+        self.reset(mol)
+        self._scf(mol)
+        self.mol = mol
+        if mo_coeff is None and self.mo_coeff is not None and self.mo_coeff.shape[0] == mol.nao:
+            mo_coeff = self.mo_coeff
+        return float(self.kernel(mo_coeff=mo_coeff))
+
+
+class GVBBase(StreamObject):
+    r"""Interface and shared lifecycle base class for shell-structured GVB-SCF methods.
+
+    Analogous to :class:`pyscf.mcscf.casci.CASBase`, this base class holds the
+    PySCF environment, orbital-rotation indexing, RDM utilities, modifiers
+    (``density_fit``, ``undo_df``, ``newton``, ``nuc_grad_method``, ``as_scanner``,
+    ``reset``), and the :meth:`kernel` driver. Concrete methods (such as
+    :class:`GVB`) implement :meth:`get_shell_slices`, :meth:`get_couplings`,
+    and :meth:`ao2mo`.
+    """
+
+    conv_tol = 1e-9
+    conv_tol_grad = 1e-5
+    max_cycle = 100
+    max_stepsize = 0.5
+    coupled_ci = True
     ah_conv_tol = 1e-12
     ah_max_cycle = 30
-    ah_lindep = 1e-14
-    ah_start_tol = 2.5
-    ah_start_cycle = 3
-    ah_grad_trust_region = 3.0
-    kf_interval = 5
-    kf_trust_region = 5
-    scale_restoration = 0.5
-    small_rot_tol = 1e-4
+    ah_level_shift = 0.0
+    lbfgs_history = 10
+    frozen = 0
+    callback = None
 
-    _keys = {
-        'ncore', 'npair', 'nopen', 'ncas', 'nelecas', 'mol', 'mo_coeff',
-        'mo_occ', 'mo_energy', 'ci', 'e_tot', 'e_gvb', 'e_cas', 'converged',
-        'conv_tol', 'conv_tol_grad', 'max_cycle', 'max_cycle_ci',
-        'ci_conv_tol', 'max_stepsize', 'ah_level_shift', 'ah_conv_tol',
-        'ah_max_cycle', 'ah_lindep', 'ah_start_tol', 'ah_start_cycle',
-        'ah_grad_trust_region', 'kf_interval', 'kf_trust_region',
-        'scale_restoration', 'small_rot_tol', 'with_df', 'max_memory',
-        'verbose', 'stdout', 'callback', 'chkfile', 'fcisolver',
-        'init_guess', 'localize', 'minimal_basis', 'pair_method',
-        'ci_solver', 'guess_info',
-    }
+    def __init__(self, mf, mo_coeff = None):
+        _check_scf_env(mf)
+        self._scf = mf
+        self.mol = mf.mol
+        self.verbose = mf.verbose
+        self.stdout = mf.stdout
+        self.max_memory = mf.max_memory
+        self.with_df = getattr(mf, "with_df", None)
 
-    def __init__(self, mf, npair=None, ncore=None, nopen=None,
-                 mo_coeff=None, ci=None, init_guess='auto', localize='pm',
-                 minimal_basis='sto-6g', pair_method='tdm',
-                 ci_solver='lbfgs'):
+        self.mo_coeff = None if mo_coeff is None else np.asarray(mo_coeff, dtype=float).copy()
+        self.mo_occ = None
+        self.ci = None
+        self.e_tot = 0.0
+        self.e_elec = 0.0
+        self.converged = False
+        self.history = []
+        self._jk_calls = 0
+        self._eris_core_cache = None
+        self._keys = set(self.__dict__.keys())
+
+    def dump_flags(self, verbose = None):
+        log = logger.new_logger(self, verbose)
+        log.info("")
+        log.info("******** %s ********", self.__class__)
+        log.info("coupled_ci = %s  frozen = %d", self.coupled_ci, int(self.frozen))
+        log.info("conv_tol = %g  conv_tol_grad = %g  max_cycle = %d", self.conv_tol, self.conv_tol_grad, self.max_cycle)
+        log.info("max_stepsize = %g", self.max_stepsize)
+        if self.with_df is not None:
+            log.info("with_df = %s (auxbasis = %s)", self.with_df, getattr(self.with_df, "auxbasis", None))
+        log.info("max_memory %d MB (current use %d MB)", self.max_memory, lib.current_memory()[0])
+        return self
+
+    def reset(self, mol=None):
+        """Reset molecular geometry, DF state (if present), and cached potentials."""
+        if mol is not None:
+            self.mol = mol
+        if self.with_df is not None:
+            self.with_df.reset(mol)
+        self._scf.reset(mol)
+        self._eris_core_cache = None
+        return self
+
+    def as_scanner(self):
+        """Return a callable single-point PES scanner."""
+        if isinstance(self, lib.SinglePointScanner):
+            return self
+        logger.info(self, "Create scanner for %s", self.__class__)
+        name = self.__class__.__name__ + _GVBScanner.__name_mixin__
+        return lib.set_class(_GVBScanner(self), (_GVBScanner, self.__class__), name)
+
+    def _eri_engine(self):
+        """Return the base exact or DF integral engine for JK / gradient contractions."""
+        if self.with_df is not None:
+            return df.DensityFitting(self, self.with_df)
+        return eris.ElectronRepulsionIntegrals(self)
+
+    def check_sanity(self):
+        """Validate reference SCF environment before running optimization."""
+        _check_scf_env(self._scf)
+        return super().check_sanity()
+
+    def _finalize(self):
+        log = logger.new_logger(self)
+        status = "converged" if self.converged else "not converged"
+        log.note("GVB %s  E(GVB) = %.12f", status, self.e_tot)
+        return self
+
+    def get_shell_slices(self):
+        raise NotImplementedError("Subclasses must implement get_shell_slices().")
+
+    def get_couplings(self, ci=None):
+        raise NotImplementedError("Subclasses must implement get_couplings().")
+
+    def ao2mo(self, mo_coeff = None, h1e = None):
+        raise NotImplementedError("Subclasses must implement ao2mo().")
+
+    def get_init_guess(self, mo_coeff = None):
+        if mo_coeff is None:
+            mo_coeff = self.mo_coeff
+        if mo_coeff is None:
+            mf_mo = np.asarray(self._scf.mo_coeff, dtype=float)
+            mo_coeff = (mf_mo[0] if mf_mo.ndim == 3 else mf_mo).copy()
+        return lowdin_orth(np.asarray(mo_coeff, dtype=float), self.get_ovlp()), self.ci
+
+    def canonicalize_orbs(self, mo_coeff, ci=None):
+        return mo_coeff, ci
+
+    def density_fit(self, auxbasis=None, with_df=None):
+        """Return a copy configured with density fitting (RI-JK), without mutating ``_scf``."""
+        return df.density_fit(self, auxbasis=auxbasis, with_df=with_df)
+
+    def undo_df(self):
+        """Return an exact-ERI copy without modifying ``self._scf``."""
+        obj = self.copy()
+        obj.with_df = None
+        obj._eris_core_cache = None
+        return obj
+
+    def newton(self):
+        """Return a copy configured with second-order Augmented Hessian (SOSCF)."""
+        return newton(self)
+
+    def nuc_grad_method(self):
+        """Return analytical nuclear gradient object (:class:`~gvb.grad.Gradients`)."""
+        from .grad import Gradients
+
+        return Gradients(self)
+
+    Gradients = nuc_grad_method
+
+    def get_hcore(self, mol=None):
+        return self._scf.get_hcore(mol if mol is not None else self.mol)
+
+    def get_ovlp(self, mol=None):
+        return self._scf.get_ovlp(mol if mol is not None else self.mol)
+
+    def energy_nuc(self):
+        return float(self._scf.energy_nuc())
+
+    def get_jk(self, dm_shells, hermi = 1):
+        """Compute J and K matrices for each shell density via the active ERI engine."""
+        return self._eri_engine().get_jk(dm_shells, hermi=hermi)
+
+    def shell_ids(self, nmo):
+        ids = np.full(nmo, -1, dtype=int)
+        for s, sl in enumerate(self.get_shell_slices()):
+            ids[sl] = s
+        return ids
+
+    def uniq_var_indices(self, nmo):
+        ids = self.shell_ids(nmo)
+        n_frz = int(self.frozen)
+        r_idx, p_idx = np.tril_indices(nmo - n_frz, k=-1)
+        r_idx = r_idx + n_frz
+        p_idx = p_idx + n_frz
+        mask = ids[r_idx] != ids[p_idx]
+        return r_idx[mask], p_idx[mask]
+
+    def pack_uniq_var(self, mat):
+        rows, cols = self.uniq_var_indices(mat.shape[0])
+        return mat[rows, cols].copy()
+
+    def unpack_uniq_var(self, vec, nmo):
+        rows, cols = self.uniq_var_indices(nmo)
+        mat = np.zeros((nmo, nmo), dtype=float)
+        mat[rows, cols] = vec
+        mat[cols, rows] = -vec
+        return mat
+
+    def make_shell_rdm1(self, mo_coeff):
+        slices = self.get_shell_slices()
+        dms = np.empty((len(slices), mo_coeff.shape[0], mo_coeff.shape[0]), dtype=float)
+        for s, sl in enumerate(slices):
+            c_s = mo_coeff[:, sl]
+            dms[s] = c_s @ c_s.T
+        return dms
+
+    def get_mo_occ(self, ci=None, nmo = None):
+        if nmo is None:
+            if self.mo_coeff is None:
+                raise ValueError("mo_coeff is not set; pass nmo explicitly.")
+            nmo = self.mo_coeff.shape[1]
+        f_occ, _, _ = self.get_couplings(self.ci if ci is None else ci)
+        occ = np.zeros(nmo, dtype=float)
+        for s, sl in enumerate(self.get_shell_slices()):
+            occ[sl] = 2.0 * f_occ[s]
+        return occ
+
+    def make_rdm1(self, mo_coeff = None, ci=None):
+        mo_coeff = self.mo_coeff if mo_coeff is None else mo_coeff
+        f_occ, _, _ = self.get_couplings(self.ci if ci is None else ci)
+        return np.einsum("s,suv->uv", 2.0 * f_occ, self.make_shell_rdm1(mo_coeff))
+
+    def get_grad(self, mo_coeff, w_mat):
+        rows, cols = self.uniq_var_indices(mo_coeff.shape[1])
+        return 4.0 * (w_mat[rows, cols] - w_mat[cols, rows])
+
+    def evaluate(
+        self, mo_coeff, h1e, ci=None, eris=None, optimize_ci = True
+    ):
+        if eris is None:
+            eris = self.ao2mo(mo_coeff, h1e)
+        return eris.evaluate(self, mo_coeff, h1e, ci=ci, optimize_ci=optimize_ci)
+
+    def get_diag_hess(self, mo_coeff, ci=None, eris=None):
+        if eris is None:
+            eris = self.ao2mo(mo_coeff)
+        if getattr(eris, "w_mat", None) is None:
+            _, ci, _, _ = self.evaluate(
+                mo_coeff, self.get_hcore(), ci=self.ci if ci is None else ci, eris=eris, optimize_ci=True
+            )
+        elif ci is None:
+            ci = self.ci
+        return eris.diag_hess(self, mo_coeff, ci)
+
+    def gen_g_hop(
+        self,
+        mo_coeff,
+        h1e = None,
+        ci=None,
+        eris=None,
+        coupled_ci = True,
+    ):
+        if h1e is None:
+            h1e = self.get_hcore()
+        if eris is None:
+            eris = self.ao2mo(mo_coeff, h1e)
+        if getattr(eris, "w_mat", None) is None:
+            _, ci, _, _ = self.evaluate(
+                mo_coeff, h1e, ci=self.ci if ci is None else ci, eris=eris, optimize_ci=True
+            )
+        elif ci is None:
+            ci = self.ci
+        return eris.gen_g_hop(self, mo_coeff, h1e, ci, coupled_ci=coupled_ci)
+
+    def kernel(
+        self,
+        mo_coeff = None,
+        ci0=None,
+        callback=None,
+        _kern=coupled_aughess,
+    ):
+        """Run GVB-SCF orbital and CI optimization (PySCF ``mc1step.CASSCF.kernel`` style)."""
+        if (
+            mo_coeff is None
+            and self.mo_coeff is None
+            and getattr(self._scf, "mo_coeff", None) is None
+            and self.mol.nelectron > 0
+        ):
+            self._scf.run()
+        if ci0 is None:
+            ci0 = self.ci
+        if callback is None:
+            callback = self.callback
+
+        self.check_sanity()
+        self.dump_flags()
+
+        (
+            self.converged,
+            self.e_tot,
+            self.e_elec,
+            self.mo_coeff,
+            self.ci,
+            self.mo_occ,
+        ) = _kern(
+            self,
+            mo_coeff,
+            conv_tol=self.conv_tol,
+            conv_tol_grad=self.conv_tol_grad,
+            max_cycle=self.max_cycle,
+            ci0=ci0,
+            callback=callback,
+            verbose=self.verbose,
+        )
+        self._finalize()
+        return self.e_tot
+
+    def coupled_aughess(self, mo_coeff = None, ci0=None, callback=None):
+        """Run one-step coupled orbital-CI Augmented Hessian optimization."""
+        return self.kernel(mo_coeff, ci0=ci0, callback=callback, _kern=coupled_aughess)
+
+    # Backward-compatible alias.
+    aughess = coupled_aughess
+
+    def lbfgs(self, mo_coeff = None, ci0=None, callback=None):
+        """Run preconditioned L-BFGS optimization."""
+        return self.kernel(mo_coeff, ci0=ci0, callback=callback, _kern=lbfgs)
+
+
+class GVB(GVBBase):
+    r"""Strong-orthogonal Generalized Valence Bond Perfect Pairing (GVB-PP / ROGVB-PP).
+
+    Orbital layout (GAMESS convention):
+        ``[core (ncore) | open (nopen) | a_0, b_0, ..., a_{npair-1}, b_{npair-1} | vir]``
+
+    Two-electron integral engines dispatched in :meth:`ao2mo`:
+    - :class:`~gvb.eris.ElectronRepulsionIntegrals`: exact ERI (auto-switches
+      between in-core MO-ERI and out-of-core shared-Fock direct AO based on
+      ``_scf._eri`` and ``max_memory``).
+    - :class:`~gvb.df.DensityFitting`: DF/RI-JK (auto-switches between in-core
+      MO-ERI and out-of-core rank-1/rank-2 streaming based on ``max_memory``).
+    """
+
+    ci_conv_tol = 1e-13
+    ci_max_cycle = 200
+    sort_pairs_after_conv = True
+    use_mo_eri = True
+    max_cycle_ci = 100
+
+    def __init__(
+        self,
+        mf,
+        npair=None,
+        ncore=None,
+        nopen=None,
+        mo_coeff=None,
+        ci=None,
+        init_guess='auto',
+        localize='pm',
+        minimal_basis='sto-6g',
+        proj='minbas',
+        pairing=None,
+        pair_method='tdm',
+        ci_solver='pair',
+        frozen=0,
+        local_method=None,
+    ):
+        if pairing is None:
+            pairing = pair_method
+        if local_method is not None:
+            localize = local_method
+        if init_guess in ('loc', 'proj'):
+            init_guess = 'auto'
+        if init_guess not in (None, 'none', 'canonical', 'auto', 'proj_loc',
+                              'loc_uno', 'uno'):
+            raise ValueError('Unknown init_guess %r' % (init_guess,))
+
+        super().__init__(mf, mo_coeff=mo_coeff)
+        self.init_guess = init_guess
+        self.localize = localize
+        self.local_method = localize
+        self.minimal_basis = minimal_basis
+        self.proj = proj
+        self.pairing = pairing
+        self.pair_method = pairing
+        self.ci_solver = str(ci_solver).lower()
+        if self.ci_solver not in ('lbfgs', 'pair'):
+            raise ValueError('Unknown ci_solver %r' % (ci_solver,))
+        self.frozen = int(frozen)
+        self.ci = ci
+        self.guess_info = None
+
         if nopen is None:
             nopen = int(mf.mol.spin)
         nopen = int(nopen)
@@ -216,25 +436,6 @@ class GVB(lib.StreamObject):
             raise ValueError('nopen must be non-negative')
         if nopen != mf.mol.spin:
             raise ValueError('nopen must equal mol.spin for high-spin GVB')
-
-        self._scf = mf
-        self.mol = mf.mol
-        self.stdout = mf.stdout
-        self.verbose = mf.verbose
-        self.max_memory = mf.max_memory
-        self.callback = None
-        self.chkfile = getattr(mf, 'chkfile', None)
-        self.with_df = getattr(mf, 'with_df', None)
-        if init_guess == 'loc':
-            init_guess = 'auto'
-        if init_guess not in (None, 'none', 'canonical', 'auto'):
-            raise ValueError('Unknown init_guess %r' % (init_guess,))
-        self.init_guess = init_guess
-        self.localize = localize
-        self.minimal_basis = minimal_basis
-        self.pair_method = pair_method
-        self.ci_solver = ci_solver
-        self.guess_info = None
 
         nelec = self.mol.nelectron
         if nelec < nopen or (nelec - nopen) % 2 != 0:
@@ -259,27 +460,39 @@ class GVB(lib.StreamObject):
             raise ValueError('2*ncore + 2*npair + nopen must equal mol.nelectron')
         self.ncore = int(ncore)
         self.npair = int(npair)
-        self.nopen = int(nopen)
+        self.nopen = nopen
         self.ncas = 2 * self.npair + self.nopen
         self.nelecas = (self.npair + self.nopen, self.npair)
 
-        if mo_coeff is None:
-            if mf.mo_coeff is None or mf.e_tot == 0:
+        if self.mo_coeff is None:
+            if mf.mo_coeff is None or getattr(mf, 'e_tot', 0) == 0:
                 mf.kernel()
             is_uhf = (isinstance(mf.mo_coeff, (tuple, list)) or
-                      numpy.ndim(mf.mo_coeff) == 3)
+                      np.ndim(mf.mo_coeff) == 3)
             fallback_mf = mf
-            if self.init_guess in (None, 'none', 'canonical'):
+            resolved_guess = self.init_guess
+            if resolved_guess == 'auto':
+                resolved_guess = 'loc_uno' if is_uhf else 'proj_loc'
+            if resolved_guess == 'proj_loc' and is_uhf:
+                raise ValueError(
+                    "init_guess='proj_loc' requires an RHF/ROHF reference")
+            if resolved_guess == 'loc_uno' and not is_uhf:
+                raise ValueError(
+                    "init_guess='loc_uno' requires a UHF reference")
+            self.resolved_guess = resolved_guess
+            if resolved_guess in (None, 'none', 'canonical'):
                 if is_uhf:
                     raise NotImplementedError(
                         'Canonical guess requires an RHF/ROHF reference')
                 self.guess_info = {'scheme': 'canonical'}
-            elif is_uhf:
+            elif resolved_guess == 'uno':
+                if not is_uhf:
+                    raise ValueError(
+                        "init_guess='uno' requires a UHF reference object")
                 try:
-                    mo_coeff, self.guess_info = build_uno_guess(
-                        self.mol, mf, self.ncore, self.npair, self.nopen,
-                        localize=self.localize,
-                        verbose=self.verbose)
+                    mo_coeff = build_uno_guess(
+                        mf, self.npair, nopen=self.nopen)
+                    self.guess_info = {'scheme': 'uno'}
                 except Exception as exc:
                     logger.new_logger(self, self.verbose).warn(
                         'UNO GVB initial guess failed (%s); '
@@ -287,19 +500,29 @@ class GVB(lib.StreamObject):
                     self.guess_info = {'scheme': 'canonical',
                                        'error': str(exc)}
                     mo_coeff = None
-                    if self.mol.spin != 0:
-                        fallback_mf = scf.ROHF(self.mol)
-                    else:
-                        fallback_mf = scf.RHF(self.mol)
+            elif resolved_guess == 'loc_uno':
+                try:
+                    mo_coeff, self.guess_info = build_loc_uno_guess(
+                        self.mol, mf, self.ncore, self.npair, self.nopen,
+                        localize=self.localize, verbose=self.verbose)
+                except Exception as exc:
+                    logger.new_logger(self, self.verbose).warn(
+                        'UNO GVB initial guess failed (%s); '
+                        'falling back to canonical pairing', exc)
+                    self.guess_info = {'scheme': 'canonical',
+                                       'error': str(exc)}
+                    mo_coeff = None
+                    fallback_mf = scf.ROHF(self.mol) if self.mol.spin else scf.RHF(self.mol)
                     fallback_mf.verbose = 0
                     fallback_mf.kernel()
-            else:
+            elif resolved_guess == 'proj_loc':
                 try:
-                    mo_coeff, self.guess_info = build_rhf_guess(
+                    mo_coeff, self.guess_info = build_proj_loc_guess(
                         self.mol, mf, self.ncore, self.npair, self.nopen,
                         localize=self.localize,
                         minimal_basis=self.minimal_basis,
-                        pair_method=self.pair_method,
+                        proj=self.proj, pairing=self.pairing,
+                        with_df=self.with_df,
                         verbose=self.verbose)
                 except Exception as exc:
                     logger.new_logger(self, self.verbose).warn(
@@ -310,414 +533,275 @@ class GVB(lib.StreamObject):
                     mo_coeff = None
             if mo_coeff is None:
                 mo_coeff = fallback_mf.mo_coeff.copy()
-                # Canonical fallback ordering: core, interleaved pair
-                # (occupied, reverse-ordered virtual), open shells, remaining
-                # virtuals.
+                # Canonical fallback in GAMESS order:
+                # core, open, interleaved pair (occupied, reverse virtual), vir.
                 nmo = mo_coeff.shape[1]
                 occ = getattr(fallback_mf, 'mo_occ', None)
-                if occ is None or numpy.ndim(occ) != 1 or len(occ) != nmo:
+                if occ is None or np.ndim(occ) != 1 or len(occ) != nmo:
                     dbl = list(range(self.ncore + self.npair))
                     sing = list(range(self.ncore + self.npair,
                                       self.ncore + self.npair + self.nopen))
-                    virt = list(range(self.ncore + self.npair + self.nopen,
-                                      nmo))
+                    virt = list(range(self.ncore + self.npair + self.nopen, nmo))
                 else:
-                    occ = numpy.asarray(occ)
+                    occ = np.asarray(occ)
                     dbl = [i for i in range(nmo) if occ[i] > 1.5]
                     sing = [i for i in range(nmo) if 0.5 < occ[i] < 1.5]
                     virt = [i for i in range(nmo) if occ[i] < 0.5]
                 if (len(dbl) < self.ncore + self.npair or
                         len(sing) < self.nopen or len(virt) < self.npair):
-                    raise ValueError(
-                        'Reference occupations do not match GVB space')
+                    raise ValueError('Reference occupations do not match GVB space')
                 core = dbl[:self.ncore]
                 pair_g = dbl[self.ncore:self.ncore + self.npair]
                 open_orbs = sing[:self.nopen]
                 pair_u = virt[:self.npair]
                 order = list(core)
+                order.extend(open_orbs)
                 for k in range(self.npair):
                     order.append(pair_g[k])
                     order.append(pair_u[self.npair - 1 - k])
-                order.extend(open_orbs)
                 order.extend(virt[self.npair:])
                 used = set(order)
                 order.extend(i for i in range(nmo) if i not in used)
                 mo_coeff = mo_coeff[:, order]
+
+            self.mo_coeff = np.asarray(mo_coeff, dtype=float).copy()
         else:
             self.guess_info = {'scheme': 'user'}
-        self.mo_coeff = numpy.asarray(mo_coeff, dtype=float).copy()
+            self.mo_coeff = np.asarray(mo_coeff, dtype=float).copy()
+
         if self.mo_coeff.shape[1] < self.ncore + self.ncas:
             raise ValueError('Not enough orbitals for the requested GVB space')
+        self._keys = set(self.__dict__.keys())
 
-        self.fcisolver = PairCISolver(self.mol, self.npair, self.nopen)
-        self.fcisolver.verbose = self.verbose
-        self.fcisolver.max_cycle = self.max_cycle_ci
-        self.fcisolver.conv_tol = self.ci_conv_tol
-        self.fcisolver.solver = self.ci_solver
-        self.fcisolver.ci = ci
-
-        self.ci = ci
-        self.mo_occ = None
-        self.mo_energy = None
-        self.e_tot = 0.0
-        self.e_gvb = 0.0
-        self.e_cas = 0.0
-        self.converged = False
-
-    def density_fit(self, auxbasis=None, with_df=None):
-        '''Enable density fitting for GVB integrals and J/K builds.
-
-        Args:
-            auxbasis : str, dict, or None
-                Auxiliary basis for the DF object.  Defaults to a predefined
-                HF auxiliary basis for the molecule basis.
-            with_df : DF object or None
-                Existing DF object to reuse.  Defaults to the reference
-                SCF object's ``with_df`` when available.
-
-        Returns:
-            GVB instance with ``with_df`` set.
-        '''
-        if with_df is None:
-            scf_df = getattr(self._scf, 'with_df', None)
-            if scf_df is not None and (auxbasis is None or
-                                       auxbasis == scf_df.auxbasis):
-                with_df = scf_df
-            else:
-                from pyscf import df
-                from pyscf.df.addons import predefined_auxbasis
-                mol = self.mol
-                if auxbasis is None and isinstance(mol.basis, str):
-                    auxbasis = predefined_auxbasis(mol, mol.basis, xc='HF')
-                with_df = df.DF(mol, auxbasis)
-                with_df.max_memory = self.max_memory
-                with_df.stdout = self.stdout
-                with_df.verbose = self.verbose
-        self.with_df = with_df
+    def dump_flags(self, verbose = None):
+        super().dump_flags(verbose)
+        log = logger.new_logger(self, verbose)
+        log.info("npair = %d  nopen = %d  ncore = %d", self.npair, self.nopen, self.ncore)
+        log.info("init_guess = %s  local_method = %s", self.init_guess, self.local_method)
+        log.info("minimal_basis = %s  proj = %s  pairing = %s  ci_solver = %s",
+                 self.minimal_basis, self.proj, self.pairing, self.ci_solver)
+        log.info("ci_conv_tol = %g  ci_max_cycle = %d", self.ci_conv_tol, self.ci_max_cycle)
         return self
 
-    def undo_df(self):
-        '''Disable density fitting and return this GVB instance.'''
-        self.with_df = None
-        return self
+    def _shell_layout(self):
+        idx = 0
+        s_core = idx if self.ncore > 0 else None
+        idx += int(self.ncore > 0)
+        s_open = idx if self.nopen > 0 else None
+        idx += int(self.nopen > 0)
+        return s_core, s_open, idx
 
-    def get_hcore(self, mol=None):
-        return self._scf.get_hcore(mol)
-
-    def energy_nuc(self):
-        return self.mol.energy_nuc()
-
-    def get_ovlp(self, mol=None):
-        return self._scf.get_ovlp(mol)
-
-    def get_jk(self, mol, dm, hermi=1, with_j=True, with_k=True, omega=None):
-        if self.with_df is not None:
-            return self.with_df.get_jk(dm, hermi, with_j=with_j, with_k=with_k)
-        return self._scf.get_jk(mol, dm, hermi, with_j=with_j, with_k=with_k,
-                                omega=omega)
-
-    def get_veff(self, mol=None, dm=None, hermi=1):
-        if dm is None:
-            mocore = self.mo_coeff[:, :self.ncore]
-            dm = numpy.dot(mocore, mocore.T) * 2
-        vj, vk = self.get_jk(mol or self.mol, dm, hermi)
-        return vj - vk * 0.5
-
-    def _build_eris(self, mo):
-        if self.with_df is not None:
-            return mcdf._ERIS(self, mo, self.with_df)
-        return mc_ao2mo._ERIS(self, mo, method='incore')
-
-    def _get_h1eff_h2eff(self, mo, eris):
-        ncore = self.ncore
-        ncas = self.ncas
-        nocc = ncore + ncas
-        mo_core = mo[:, :ncore]
-        mo_cas = mo[:, ncore:nocc]
-        core_dm = numpy.dot(mo_core, mo_core.T) * 2
-        hcore = self.get_hcore()
-        energy_core = self.energy_nuc()
-        energy_core += numpy.einsum('ij,ji', core_dm, hcore)
-        energy_core += eris.vhf_c[:ncore, :ncore].trace()
-        h1eff = reduce(numpy.dot, (mo_cas.T, hcore, mo_cas))
-        h1eff += eris.vhf_c[ncore:nocc, ncore:nocc]
-        eri_cas = eris.ppaa[ncore:nocc, ncore:nocc, :, :].copy()
-        return h1eff, eri_cas, energy_core
-
-    def _solve_ci(self, mo, eris, ci0=None):
-        h1eff, eri_cas, e_core = self._get_h1eff_h2eff(mo, eris)
-        if ci0 is None:
-            ci0 = self.ci
-        e_tot, ci = self.fcisolver.kernel(
-            h1eff, eri_cas, ci0=ci0, ecore=e_core, verbose=self.verbose)
-        self.e_tot = float(e_tot)
-        self.e_gvb = float(e_tot - e_core)
-        self.e_cas = self.e_gvb
-        self.ci = ci
-        self.mo_occ = numpy.zeros(mo.shape[1])
-        self.mo_occ[:self.ncore] = 2.0
-        self.mo_occ[self.ncore:self.ncore + self.ncas] = self.fcisolver.f
-        return e_tot, ci
-
-    def casci(self, mo_coeff=None, ci0=None, eris=None, verbose=None, envs=None):
-        '''Solve the pair-CI problem for fixed orbitals without orbital optimization.
-
-        Args:
-            mo_coeff : ndarray or None
-                Orbitals in the GVB internal ordering.  Defaults to
-                ``self.mo_coeff``.
-            ci0 : ndarray or None
-                Initial pair-CI coefficients with shape ``(npair, 2)``.
-            eris : ERIS object or None
-                Precomputed active-space integrals.  Built from ``mo_coeff``
-                when omitted.
-            verbose : int or None
-                Logging level.
-            envs : unused
-                Kept for compatibility with CASCI-style callers.
-
-        Returns:
-            (e_tot, ci) total energy and pair-CI coefficients.
-        '''
+    def ao2mo(self, mo_coeff = None, h1e = None):
+        """Construct the ERI container for ``mo_coeff`` (exact/DF, incore/outcore)."""
         if mo_coeff is None:
             mo_coeff = self.mo_coeff
-        if eris is None:
-            eris = self._build_eris(mo_coeff)
-        return self._solve_ci(mo_coeff, eris, ci0)
+        if mo_coeff is None:
+            raise RuntimeError("mo_coeff is None; pass mo_coeff explicitly or run kernel() first.")
+        if h1e is None:
+            h1e = self.get_hcore()
 
-    def uniq_var_indices(self, nmo, ncore, ncas, frozen=None):
-        nocc = ncore + ncas
-        mask = numpy.zeros((nmo, nmo), dtype=bool)
-        mask[ncore:nocc, :ncore] = True
-        mask[nocc:, :nocc] = True
-        # Allow active-active rotations between different pairs or between a
-        # pair orbital and an open orbital.  Within-pair and open-open
-        # rotations are redundant.
-        npair2 = 2 * self.npair
-        for a in range(ncas):
-            for b in range(a):
-                a_pair = a < npair2
-                b_pair = b < npair2
-                if a_pair and b_pair and (a // 2) == (b // 2):
-                    continue
-                if (not a_pair) and (not b_pair):
-                    continue
-                mask[ncore + a, ncore + b] = True
-        if frozen is not None:
-            if isinstance(frozen, (int, numpy.integer)):
-                mask[:frozen] = mask[:, :frozen] = False
+        if self.with_df is not None:
+            return df.DensityFitting(
+                self, with_df=self.with_df, mo_coeff=mo_coeff, h1e=h1e
+            )
+        return eris.ElectronRepulsionIntegrals(self, mo_coeff=mo_coeff, h1e=h1e)
+
+    def get_shell_slices(self):
+        slices = []
+        if self.ncore > 0:
+            slices.append(slice(0, self.ncore))
+        if self.nopen > 0:
+            slices.append(slice(self.ncore, self.ncore + self.nopen))
+        pair_start = self.ncore + self.nopen
+        for k in range(self.npair):
+            slices.append(slice(pair_start + 2 * k, pair_start + 2 * k + 1))
+            slices.append(slice(pair_start + 2 * k + 1, pair_start + 2 * k + 2))
+        return slices
+
+    def get_couplings(self, ci = None):
+        s_core, s_open, s_pair0 = self._shell_layout()
+        nshell = s_pair0 + 2 * self.npair
+
+        if self.npair > 0:
+            ci = self.ci if ci is None else ci
+            if ci is None:
+                ci = np.tile(np.array([0.99, -np.sqrt(1.0 - 0.99**2)]), (self.npair, 1))
+            ci = np.asarray(ci, dtype=float)
+
+        f_occ = np.zeros(nshell, dtype=float)
+        if s_core is not None:
+            f_occ[s_core] = 1.0
+        if s_open is not None:
+            f_occ[s_open] = 0.5
+        for k in range(self.npair):
+            f_occ[s_pair0 + 2 * k] = ci[k, 0] ** 2
+            f_occ[s_pair0 + 2 * k + 1] = ci[k, 1] ** 2
+
+        a_mat = 2.0 * np.outer(f_occ, f_occ)
+        b_mat = -np.outer(f_occ, f_occ)
+        if s_open is not None:
+            b_mat[s_open, s_open] = -0.5
+
+        for k in range(self.npair):
+            sa, sb = s_pair0 + 2 * k, s_pair0 + 2 * k + 1
+            ca, cb = ci[k, 0], ci[k, 1]
+            a_mat[sa, sa], b_mat[sa, sa] = ca * ca, 0.0
+            a_mat[sb, sb], b_mat[sb, sb] = cb * cb, 0.0
+            a_mat[sa, sb] = a_mat[sb, sa] = 0.0
+            b_mat[sa, sb] = b_mat[sb, sa] = ca * cb
+
+        return f_occ, a_mat, b_mat
+
+    def _solve_pair_ci_from_mo(
+        self, h_fixed_pp, j_pq, k_pq, ci = None
+    ):
+        if self.npair == 0:
+            return np.zeros((0, 2), dtype=float), True
+
+        solver = str(getattr(self, 'ci_solver', 'pair')).lower()
+        if solver in ('lbfgs', 'pair'):
+            from .pp import PairCISolver
+            if ci is None or np.asarray(ci).shape != (self.npair, 2):
+                ci0 = None
             else:
-                frozen = numpy.asarray(frozen)
-                mask[frozen] = mask[:, frozen] = False
-        return mask
+                arr = np.asarray(ci, dtype=float)
+                ci0 = np.column_stack((arr[:, 0], -arr[:, 1]))
+            fci = PairCISolver(self.mol, self.npair, nopen=0)
+            fci.verbose = self.verbose
+            fci.max_cycle = self.max_cycle_ci
+            fci.conv_tol = self.ci_conv_tol
+            fci.solver = solver
+            _, ci_out = fci.kernel_pair_integrals(
+                h_fixed_pp, j_pq, k_pq, ci0=ci0)
+            ci_out = np.asarray(ci_out, dtype=float)
+            ci_out[:, 1] *= -1.0
+            return ci_out, bool(fci.converged)
+        raise ValueError('Unknown ci_solver %r' % (self.ci_solver,))
 
-    def pack_uniq_var(self, mat):
-        nmo = self.mo_coeff.shape[1]
-        idx = self.uniq_var_indices(nmo, self.ncore, self.ncas)
-        return mat[idx]
+    def _pair_mo_integrals(self, mo_coeff, h1e, vj, vk):
+        s_core, s_open, s_pair0 = self._shell_layout()
+        pair_start = self.ncore + self.nopen
+        n_pair_orb = 2 * self.npair
+        c_pair = mo_coeff[:, pair_start : pair_start + n_pair_orb]
 
-    def unpack_uniq_var(self, v):
-        nmo = self.mo_coeff.shape[1]
-        idx = self.uniq_var_indices(nmo, self.ncore, self.ncas)
-        mat = numpy.zeros((nmo, nmo))
-        mat[idx] = v
-        return mat - mat.T
+        g_fixed = np.zeros_like(h1e)
+        if s_core is not None:
+            g_fixed += 2.0 * vj[s_core] - vk[s_core]
+        if s_open is not None:
+            g_fixed += 0.5 * (2.0 * vj[s_open] - vk[s_open])
 
-    def update_rotate_matrix(self, dx, u0=1):
-        dr = self.unpack_uniq_var(dx)
-        return numpy.dot(u0, expmat(dr))
+        h_fixed_pp = np.einsum("up,uv,vp->p", c_pair, h1e + g_fixed, c_pair)
+        j_pq = np.einsum("up,quv,vp->pq", c_pair, vj[s_pair0 : s_pair0 + n_pair_orb], c_pair)
+        k_pq = np.einsum("up,quv,vp->pq", c_pair, vk[s_pair0 : s_pair0 + n_pair_orb], c_pair)
+        return h_fixed_pp, j_pq, k_pq
 
-    def rotate_mo(self, mo, u, log=None):
-        return numpy.dot(mo, u)
+    def update_ci(
+        self, mo_coeff, h1e, vj, vk, ci = None
+    ):
+        if self.npair == 0:
+            return np.zeros((0, 2), dtype=float), True
+        h_fixed_pp, j_pq, k_pq = self._pair_mo_integrals(mo_coeff, h1e, vj, vk)
+        return self._solve_pair_ci_from_mo(h_fixed_pp, j_pq, k_pq, ci=ci)
 
-    def gen_g_hop(self, mo, u, casdm1, casdm2, eris):
-        return mc1step.gen_g_hop(self, mo, u, casdm1, casdm2, eris)
+    def _build_h_tt(
+        self, h_fixed_pp, j_pq, k_pq, ci
+    ):
+        """Build symmetric npair x npair CI-CI Hessian H_{theta, theta}."""
+        m_pq = 2.0 * j_pq - k_pq
+        f_pair = np.empty(2 * self.npair, dtype=float)
+        f_pair[0::2] = ci[:, 0] ** 2
+        f_pair[1::2] = ci[:, 1] ** 2
+        g_all_pair = m_pq @ f_pair
 
-    rotate_orb_cc = mc1step.rotate_orb_cc
+        h_tt = np.zeros((self.npair, self.npair), dtype=float)
+        for k in range(self.npair):
+            ia, ib = 2 * k, 2 * k + 1
+            g_ext_a = g_all_pair[ia] - m_pq[ia, ia] * f_pair[ia] - m_pq[ia, ib] * f_pair[ib]
+            g_ext_b = g_all_pair[ib] - m_pq[ib, ia] * f_pair[ia] - m_pq[ib, ib] * f_pair[ib]
+            h_aa = 2.0 * (h_fixed_pp[ia] + g_ext_a) + j_pq[ia, ia]
+            h_bb = 2.0 * (h_fixed_pp[ib] + g_ext_b) + j_pq[ib, ib]
+            delta = 0.5 * (h_bb - h_aa)
+            h_tt[k, k] = 4.0 * float(np.hypot(delta, k_pq[ia, ib]))
 
-    def update_jk_in_ah(self, mo, r, casdm1, eris):
-        ncore = self.ncore
-        ncas = self.ncas
-        nocc = ncore + ncas
-        dm3 = reduce(numpy.dot, (mo[:, :ncore], r[:ncore, ncore:],
-                                 mo[:, ncore:].T))
-        dm3 = dm3 + dm3.T
-        dm4 = reduce(numpy.dot, (mo[:, ncore:nocc], casdm1,
-                                 r[ncore:nocc], mo.T))
-        dm4 = dm4 + dm4.T
-        vj, vk = self.get_jk(self.mol, (dm3, dm3 * 2 + dm4))
-        va = reduce(numpy.dot, (casdm1, mo[:, ncore:nocc].T,
-                                vj[0] * 2 - vk[0], mo))
-        vc = reduce(numpy.dot, (mo[:, :ncore].T, vj[1] * 2 - vk[1],
-                                mo[:, ncore:]))
-        return va, vc
+        for k in range(self.npair):
+            ia, ib = 2 * k, 2 * k + 1
+            ck = ci[k, 0] * ci[k, 1]
+            for l_idx in range(k + 1, self.npair):
+                ja, jb = 2 * l_idx, 2 * l_idx + 1
+                cl = ci[l_idx, 0] * ci[l_idx, 1]
+                val = 8.0 * ck * cl * (m_pq[ib, jb] - m_pq[ib, ja] - m_pq[ia, jb] + m_pq[ia, ja])
+                h_tt[k, l_idx] = h_tt[l_idx, k] = val
+        return h_tt
 
-    def get_fock(self, mo_coeff=None, ci=None, eris=None, casdm1=None, verbose=None):
-        return casci.get_fock(self, mo_coeff, ci, eris, casdm1, verbose)
+    def get_init_guess(self, mo_coeff = None):
+        if mo_coeff is None:
+            mo_coeff = self.mo_coeff
+        if mo_coeff is None:
+            mf_mo = np.asarray(self._scf.mo_coeff, dtype=float)
+            mo_coeff = (mf_mo[0] if mf_mo.ndim == 3 else mf_mo).copy()
+        return lowdin_orth(np.asarray(mo_coeff, dtype=float), self.get_ovlp()), self.ci
 
-    def _canonicalize_mo_energy(self, mo, ci, eris, casdm1):
-        fock_ao = self.get_fock(mo, ci, eris, casdm1)
-        fock_mo = reduce(numpy.dot, (mo.T, fock_ao, mo))
-        return numpy.diag(fock_mo)
+    def sort_pairs(self, mo_coeff = None, ci = None):
+        return addons.sort_pairs(
+            self.mo_coeff if mo_coeff is None else mo_coeff,
+            self.ci if ci is None else ci,
+            self.ncore,
+            self.nopen,
+            self.npair,
+        )
+
+    def canonicalize_orbs(self, mo_coeff, ci=None):
+        if self.sort_pairs_after_conv and self.npair > 0:
+            return self.sort_pairs(mo_coeff, ci)
+        return mo_coeff, ci
+
+    def to_gaussian_order(self, mo_coeff = None):
+        return addons.reorder_mo_gms2gau(
+            self.mo_coeff if mo_coeff is None else mo_coeff, self.ncore, self.nopen, self.npair
+        )
+
+    def from_gaussian_order(self, mo_coeff):
+        return addons.reorder_mo_gau2gms(mo_coeff, self.ncore, self.nopen, self.npair)
+
+    def make_rdm1s(self, mo_coeff = None, ci = None):
+        mo_coeff = self.mo_coeff if mo_coeff is None else mo_coeff
+        f_occ, _, _ = self.get_couplings(self.ci if ci is None else ci)
+        dms = self.make_shell_rdm1(mo_coeff)
+        _, s_open, _ = self._shell_layout()
+        fa, fb = f_occ.copy(), f_occ.copy()
+        if s_open is not None:
+            fa[s_open], fb[s_open] = 1.0, 0.0
+        return np.einsum("s,suv->uv", fa, dms), np.einsum("s,suv->uv", fb, dms)
+
+    def spin_square(self):
+        spin_s = 0.5 * self.nopen
+        return float(spin_s * (spin_s + 1.0)), float(self.nopen + 1)
+
+    def expand_to_fci(self, ci = None):
+        return addons.expand_pp_to_fci(self.ci if ci is None else ci, nopen=self.nopen)
+
+    def n_active_pairs(self, thres = 0.1):
+        return addons.n_active_pairs(self.ci, thres=thres)
+
+    def get_mo_occ_gaussian(self, ci = None, nmo = None):
+        nmo = self.mo_coeff.shape[1] if nmo is None else nmo
+        return addons.get_mo_occ_gaussian(self.ci if ci is None else ci, self.ncore, self.nopen, self.npair, nmo)
 
     def mc1step(self, mo_coeff=None, ci0=None, callback=None):
-        '''One-step coupled orbital-CI GVB optimization.
-
-        Not implemented yet.  The current optimizer uses the two-step
-        alternating strategy exposed by :meth:`mc2step`.
-        '''
-        raise NotImplementedError(
-            'GVB mc1step (coupled orbital-CI optimization) is not implemented; '
-            'use mc2step()')
+        '''One-step coupled orbital-CI GVB optimization (``coupled_aughess``).'''
+        return self.kernel(mo_coeff=mo_coeff, ci0=ci0, callback=callback)
 
     def mc2step(self, mo_coeff=None, ci0=None, callback=None):
-        '''Run the two-step GVB orbital and pair-CI optimization.
+        '''Two-step alternating orbital and pair-CI optimization (``two_step_aughess``).'''
+        return self.kernel(mo_coeff=mo_coeff, ci0=ci0, callback=callback,
+                           _kern=two_step_aughess)
 
-        One exact orbital-rotation step is taken with fixed pair-CI
-        coefficients, followed by a full pair-CI solve, and the two steps are
-        alternated until convergence.
+    def analyze(self, verbose = None):
+        addons.analyze(self, verbose=verbose)
 
-        Args:
-            mo_coeff : ndarray or None
-                Starting orbitals in the GVB internal ordering.  Defaults to
-                ``self.mo_coeff`` set by the constructor or initial guess.
-            ci0 : ndarray or None
-                Initial pair-CI coefficients with shape ``(npair, 2)``.
-            callback : callable or None
-                Optional callback called with the local macro-iteration
-                dictionary after each macro iteration.
 
-        Returns:
-            float: total GVB energy.
-        '''
-        if mo_coeff is None:
-            mo_coeff = self.mo_coeff
-        else:
-            self.mo_coeff = numpy.asarray(mo_coeff, dtype=float).copy()
-            mo_coeff = self.mo_coeff
-        if ci0 is None:
-            ci0 = self.ci
-        if callback is None:
-            callback = self.callback
-        log = logger.new_logger(self, self.verbose)
-        cput0 = (logger.process_clock(), logger.perf_counter())
-        self.check_sanity()
-        log.info('******** %s ********', self.__class__.__name__)
-        log.info('ncore = %d  npair = %d  nopen = %d  ncas = %d  nmo = %d',
-                 self.ncore, self.npair, self.nopen, self.ncas,
-                 mo_coeff.shape[1])
+# Alias matching the GVBPP name used by the companion GVB-PP API.
+GVBPP = GVB
 
-        mo = mo_coeff
-        eris = self._build_eris(mo)
-        e_tot, ci = self._solve_ci(mo, eris, ci0)
-        casdm1, casdm2 = self.fcisolver.make_rdm12(ci)
-        elast = e_tot
-        conv = False
-        r0 = None
-        conv_tol_ddm = self.conv_tol_grad * 3
-        imacro = 0
-        for imacro in range(1, self.max_cycle + 1):
-            rota = mc1step.rotate_orb_cc(
-                self, mo, lambda: ci, lambda: casdm1, lambda: casdm2,
-                eris, r0, self.conv_tol_grad * 0.3, self.max_stepsize, log)
-            u, g_orb, njk, r0 = next(rota)
-            rota.close()
-            norm_gorb = numpy.linalg.norm(g_orb)
-            norm_t = numpy.linalg.norm(u - numpy.eye(mo.shape[1]))
-            log.debug('macro %2d  |g[o]| = %5.3g  |u-1| = %5.3g', imacro,
-                      norm_gorb, norm_t)
 
-            mo = self.rotate_mo(mo, u, log)
-            eris = self._build_eris(mo)
-            e_tot, ci = self._solve_ci(mo, eris, ci)
-            new_dm1, new_dm2 = self.fcisolver.make_rdm12(ci)
-            norm_ddm = numpy.linalg.norm(new_dm1 - casdm1)
-            casdm1, casdm2 = new_dm1, new_dm2
-            de = e_tot - elast
-            elast = e_tot
-            log.info('macro %2d  E = %.15g  dE = % .3e  |g[o]| = %5.3g  |ddm| = %5.3g',
-                     imacro, e_tot, de, norm_gorb, norm_ddm)
-            if callable(callback):
-                callback(locals())
-            if (abs(de) < self.conv_tol and norm_gorb < self.conv_tol_grad and
-                    norm_ddm < conv_tol_ddm):
-                conv = True
-                break
-
-        self.converged = conv
-        self.e_tot = float(e_tot)
-        self.ci = ci
-        self.mo_coeff = mo
-        self.mo_energy = self._canonicalize_mo_energy(mo, ci, eris, casdm1)
-        self._sort_pairs()
-        if conv:
-            log.info('GVB converged in %d macro steps', imacro)
-        else:
-            log.warn('GVB not converged in %d macro steps', self.max_cycle)
-        log.note('GVB energy = %.15g', self.e_tot)
-        log.timer('GVB', *cput0)
-        return self.e_tot
-
-    def kernel(self, mo_coeff=None, ci0=None, callback=None):
-        '''Run the GVB orbital and pair-CI optimization.
-
-        Currently delegates to :meth:`mc2step`.  Keeping ``kernel`` as a thin
-        entry point allows the default driver to change without affecting the
-        algorithm-specific two-step API.
-        '''
-        return self.mc2step(mo_coeff=mo_coeff, ci0=ci0, callback=callback)
-
-    def _sort_pairs(self):
-        # Put the more occupied natural orbital first in each pair, then
-        # sort pairs by decreasing first-NO coefficient (MOKIT convention).
-        ci = self.ci.copy()
-        mo = self.mo_coeff.copy()
-        occ = self.mo_occ.copy() if self.mo_occ is not None else None
-        energy = self.mo_energy.copy() if self.mo_energy is not None else None
-        changed = False
-        for k in range(self.npair):
-            i = self.ncore + 2 * k
-            j = i + 1
-            if ci[k, 1] > ci[k, 0]:
-                ci[k] = ci[k, ::-1]
-                mo[:, [i, j]] = mo[:, [j, i]]
-                if occ is not None:
-                    occ[[i, j]] = occ[[j, i]]
-                if energy is not None:
-                    energy[[i, j]] = energy[[j, i]]
-                changed = True
-
-        if self.npair > 1:
-            pair_order = numpy.argsort(-ci[:, 0], kind='stable')
-            if not numpy.array_equal(pair_order, numpy.arange(self.npair)):
-                sl = slice(self.ncore, self.ncore + 2 * self.npair)
-                ci = ci[pair_order]
-                mo[:, sl] = mo[:, sl].reshape(
-                    mo.shape[0], self.npair, 2)[:, pair_order, :].reshape(
-                        mo.shape[0], 2 * self.npair)
-                if occ is not None:
-                    occ[sl] = occ[sl].reshape(
-                        self.npair, 2)[pair_order, :].reshape(2 * self.npair)
-                if energy is not None:
-                    energy[sl] = energy[sl].reshape(
-                        self.npair, 2)[pair_order, :].reshape(2 * self.npair)
-                changed = True
-
-        if changed:
-            self.ci = ci
-            self.mo_coeff = mo
-            if occ is not None:
-                self.mo_occ = occ
-            if energy is not None:
-                self.mo_energy = energy
-            self.fcisolver.ci = ci
-            theta = numpy.arctan2(ci[:, 1], ci[:, 0])
-            self.fcisolver._set_theta(theta)
-
-    def get_rdm1(self):
-        '''Return the active-space 1-RDM in the MO basis.'''
-        return self.fcisolver.make_rdm1(self.ci)
-
-    def get_rdm12(self):
-        '''Return the active-space 1- and 2-RDMs in the MO basis.'''
-        return self.fcisolver.make_rdm12(self.ci)
+__all__ = ["GVBBase", "GVB", "GVBPP"]
